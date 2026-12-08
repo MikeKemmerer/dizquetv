@@ -9,6 +9,7 @@ const fileUpload = require('express-fileupload');
 const i18next = require('i18next');
 const i18nextMiddleware = require('i18next-http-middleware/cjs');
 const configureServerI18n = require('./src/services/configure-server-i18n');
+const uploadedImageStatic = require('./src/services/uploaded-image-static');
 
 const api = require('./src/api')
 const dbMigration = require('./src/database-migration');
@@ -270,6 +271,7 @@ app.get('/version.js', (req, res) => {
     ` );
     res.end();
 });
+app.use('/images/uploads', uploadedImageStatic(path.join(process.env.DATABASE, 'images', 'uploads')))
 app.use('/images', express.static(path.join(process.env.DATABASE, 'images')))
 app.use(express.static(path.join(__dirname, 'web','public')))
 app.use('/images', express.static(path.join(process.env.DATABASE, 'images')))

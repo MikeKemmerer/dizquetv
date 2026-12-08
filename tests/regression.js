@@ -1,6 +1,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const http = require('http');
+const express = require('express');
 const os = require('os');
 const path = require('path');
 const diskdb = require('diskdb');
@@ -11,6 +12,7 @@ const FFMPEGInfo = require('../src/ffmpeg-info');
 const Plex = require('../src/plex');
 const CacheImageService = require('../src/services/cache-image-service');
 const configureServerI18n = require('../src/services/configure-server-i18n');
+const uploadedImageStatic = require('../src/services/uploaded-image-static');
 const ChannelDB = require('../src/dao/channel-db');
 const ChannelService = require('../src/services/channel-service');
 const FillerDB = require('../src/dao/filler-db');
@@ -104,6 +106,42 @@ async function run() {
             fs.readFileSync(path.join(uploadRoot, 'images', 'uploads', 'channel-logo.png'), 'utf8'),
             'x'
         );
+
+        const uploadDirectory = path.join(uploadRoot, 'images', 'uploads');
+        fs.writeFileSync(path.join(uploadDirectory, 'active.html'), '<script>throw 1</script>');
+        fs.writeFileSync(path.join(uploadDirectory, 'active.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><script>throw 1</script></svg>');
+        const uploadApp = express();
+        uploadApp.use('/images/uploads', uploadedImageStatic(uploadDirectory));
+        uploadApp.use('/images', express.static(path.join(uploadRoot, 'images')));
+        const uploadServer = await new Promise((resolve) => {
+            const listener = uploadApp.listen(0, '127.0.0.1', () => resolve(listener));
+        });
+        try {
+            async function getUpload(name) {
+                return await new Promise((resolve, reject) => {
+                    http.get(`http://127.0.0.1:${uploadServer.address().port}/images/uploads/${name}`, (res) => {
+                        res.resume();
+                        res.on('end', () => resolve(res));
+                    }).on('error', reject);
+                });
+            }
+            const raster = await getUpload('channel-logo.png');
+            assert.strictEqual(raster.statusCode, 200);
+            assert.strictEqual(raster.headers['content-type'], 'image/png');
+            assert.strictEqual(raster.headers['x-content-type-options'], 'nosniff');
+            assert.ok(raster.headers['content-security-policy'].includes('sandbox'));
+            assert.strictEqual(raster.headers['content-disposition'], undefined);
+            for (const name of ['active.html', 'active.svg']) {
+                const active = await getUpload(name);
+                assert.strictEqual(active.statusCode, 200);
+                assert.strictEqual(active.headers['content-type'], 'application/octet-stream');
+                assert.strictEqual(active.headers['content-disposition'], 'attachment');
+                assert.strictEqual(active.headers['x-content-type-options'], 'nosniff');
+                assert.ok(active.headers['content-security-policy'].includes("script-src 'none'"));
+            }
+        } finally {
+            await new Promise((resolve) => uploadServer.close(resolve));
+        }
 
         for (let i = 0; i <= 30; i++) {
             const response = {
