@@ -51,6 +51,19 @@ Release notes: [1.6.0](https://github.com/vexorian/dizquetv/releases/tag/1.6.0) 
 
 The npm manifest and lockfile are therefore **not fully modernized**. The production container path uses a supported Node LTS, but the standalone binaries still embed Node 12. Replacement of Nexe, action upgrades, AngularJS migration, and testing on all binary/GPU platforms remain required. These are deliberately not represented as complete.
 
+Remaining direct-version decisions from `npm outdated`:
+
+| Dependency | Current | Newer version examined | Reason deferred |
+| --- | --- | --- | --- |
+| `node-ssdp` | 4.0.1 | 6.0.0 | Requires Node >=22.12; standalone executables still embed Node 12. Removing `ip` by changing discovery libraries requires SSDP interoperability coverage |
+| `i18next` | 20.6.1 | 26.3.4 or newer | Patched versions use syntax incompatible with the Node 12 executable; browser AngularJS integration also needs compatibility testing |
+| `express-rate-limit` | 6.7.0 | 8.7.5 | Later 6.x and current releases require a newer Node runtime |
+| `body-parser` | 1.20.9 | 2.4.0 | Requires Node >=18; request-body behavior also needs compatibility testing |
+| `express` | 4.22.3 | 5.3.0 | Major route and error-handling changes require migration and tests; preserve Node 12 standalone compatibility |
+| `quickselect` | 2.0.0 | 3.0.0 | The newer package is ESM-only; the current server and Node 12 artifact use CommonJS |
+| `nexe` | 3.3.7 | 5.0.0-beta.4 | Trial binary failed during startup; replacing the packaging tool needs artifact verification on all release platforms |
+| `angular`, `angular-sanitize`, `ng-i18next` | AngularJS 1.8.3 | No patched AngularJS release | A supported UI replacement is not a drop-in update and requires a separately tested migration |
+
 ## Security findings
 
 Severity reflects the issue/advisory, not proof that a particular deployment is exploitable. Confidence distinguishes source-confirmed paths from dependency scanner output whose app-specific reachability was not established.
@@ -93,7 +106,7 @@ After changes:
 
 Additional verification: a clean `npm ci`, `npm test`, `npm run build`, and `npm run compile` passed after the UUID and image-response changes. The Linux Nexe 3.3.7 binary built and started using a synthetic database, and synthetic filler and custom-show creation both returned HTTP 201 and UUID v4 IDs. UUID 11.1.1 was separately tried and failed to parse in Node 12.16.2; it was not retained.
 
-Dependency follow-up: `npm test`, `npm run build`, and `npm run compile` passed with `JSONStream` 1.3.5 and `express-rate-limit` 6.7.0. A Docker-built Linux Nexe artifact reported Node 12.16.2 and returned HTTP 429 on the 31st synthetic upload request. `/api/version` reported FFmpeg `Error` in the binary-builder image because it does not include FFmpeg; this was not a transcoding test. Windows/macOS binaries were not tested.
+Dependency follow-up: `npm ci --no-audit --no-fund`, `npm test`, `npm run build`, and `npm run compile` passed with `JSONStream` 1.3.5 and `express-rate-limit` 6.7.0. The default container built with the updated lockfile and reported Node 24.23.0. A Docker-built Linux Nexe artifact reported Node 12.16.2 and returned HTTP 429 on the 31st synthetic upload request. `/api/version` reported FFmpeg `Error` in the binary-builder image because it does not include FFmpeg; this was not a transcoding test. Windows/macOS binaries were not tested. `npm audit` remained at 30 findings overall and six production findings.
 
 The production dependency audit reports six findings and is not clean; the full development audit includes a critical build-time Nexe/decompress advisory. No CI audit gate could be added because the GitHub App lacks workflow-update permission. Full audit evidence is recorded above.
 
