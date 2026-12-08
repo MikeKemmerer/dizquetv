@@ -1,5 +1,5 @@
 const path = require('path');
-const { v4: uuidv4 } = require('uuid');
+const uuidv4 = require('../services/uuid');
 let fs = require('fs');
  
 class FillerDB {

@@ -14,10 +14,18 @@ const configureServerI18n = require('../src/services/configure-server-i18n');
 const ChannelDB = require('../src/dao/channel-db');
 const ChannelService = require('../src/services/channel-service');
 const FillerDB = require('../src/dao/filler-db');
+const CustomShowDB = require('../src/dao/custom-show-db');
+const uuidv4 = require('../src/services/uuid');
 const databaseMigration = require('../src/database-migration');
 const helperFuncs = require('../src/helperFuncs');
 
 async function run() {
+    const identifiers = new Set(Array.from({length: 100}, () => uuidv4()));
+    assert.strictEqual(identifiers.size, 100);
+    for (const id of identifiers) {
+        assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    }
+
     const serverI18n = require('i18next').createInstance();
     await configureServerI18n(serverI18n);
     assert.strictEqual(serverI18n.t('event.server_started'), 'Server Started');
@@ -185,6 +193,12 @@ async function run() {
             saveChannel: async (number, channel) => channelUpdates.push({number, channel})
         };
         const fillerDB = new FillerDB(fillerRoot, channelService);
+        const createdFillerId = await fillerDB.createFiller({name: 'Synthetic filler'});
+        assert.strictEqual((await fillerDB.getFiller(createdFillerId)).name, 'Synthetic filler');
+        const customShowDB = new CustomShowDB(fillerRoot);
+        const createdShowId = await customShowDB.createShow({name: 'Synthetic show'});
+        assert.strictEqual((await customShowDB.getShow(createdShowId)).name, 'Synthetic show');
+        assert.notStrictEqual(createdFillerId, createdShowId);
         fs.writeFileSync(path.join(fillerRoot, `${fillerId}.json`), '{}');
         await fillerDB.deleteFiller(fillerId);
         assert.strictEqual(channelUpdates.length, 1);

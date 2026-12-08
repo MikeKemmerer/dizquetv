@@ -37,7 +37,6 @@
     "quickselect": "2.0.0",
     "random-js": "2.1.0",
     "unzipper": "^0.12.5",
-    "uuid": "9.0.1",
     "xml-writer": "^1.7.0"
   },
   "bin": "dist/index.js",
