@@ -271,12 +271,11 @@ app.get('/version.js', (req, res) => {
     ` );
     res.end();
 });
-app.use('/images/uploads', uploadedImageStatic(path.join(process.env.DATABASE, 'images', 'uploads')))
-app.use('/images', express.static(path.join(process.env.DATABASE, 'images')))
+app.use('/images', uploadedImageStatic(path.join(process.env.DATABASE, 'images')))
 app.use(express.static(path.join(__dirname, 'web','public')))
-app.use('/images', express.static(path.join(process.env.DATABASE, 'images')))
+app.use('/images', uploadedImageStatic(path.join(process.env.DATABASE, 'images')))
 app.use('/cache/images', cacheImageService.routerInterceptor())
-app.use('/cache/images', express.static(path.join(process.env.DATABASE, 'cache','images')))
+app.use('/cache/images', uploadedImageStatic.cached(path.join(process.env.DATABASE, 'cache','images')))
 app.use('/favicon.svg', express.static(
     path.join(__dirname, 'resources','favicon.svg')
 ) );

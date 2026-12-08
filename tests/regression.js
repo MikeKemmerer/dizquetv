@@ -111,8 +111,11 @@ async function run() {
         fs.writeFileSync(path.join(uploadDirectory, 'active.html'), '<script>throw 1</script>');
         fs.writeFileSync(path.join(uploadDirectory, 'active.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><script>throw 1</script></svg>');
         const uploadApp = express();
-        uploadApp.use('/images/uploads', uploadedImageStatic(uploadDirectory));
-        uploadApp.use('/images', express.static(path.join(uploadRoot, 'images')));
+        uploadApp.use('/images', uploadedImageStatic(path.join(uploadRoot, 'images')));
+        uploadApp.use('/cache/images', (req, res, next) => {
+            res.set('Content-Type', req.path.endsWith('.png') ? 'image/png' : 'text/html');
+            next();
+        }, uploadedImageStatic.cached(uploadDirectory));
         const uploadServer = await new Promise((resolve) => {
             const listener = uploadApp.listen(0, '127.0.0.1', () => resolve(listener));
         });
@@ -139,6 +142,34 @@ async function run() {
                 assert.strictEqual(active.headers['x-content-type-options'], 'nosniff');
                 assert.ok(active.headers['content-security-policy'].includes("script-src 'none'"));
             }
+            for (const requestPath of ['/images/%75ploads/active.html', '/images//uploads/active.html', '/images/./uploads/active.html']) {
+                const active = await new Promise((resolve, reject) => {
+                    http.get({host: '127.0.0.1', port: uploadServer.address().port, path: requestPath}, (res) => {
+                        res.resume();
+                        res.on('end', () => resolve(res));
+                    }).on('error', reject);
+                });
+                assert.strictEqual(active.statusCode, 200);
+                assert.strictEqual(active.headers['content-disposition'], 'attachment');
+                assert.strictEqual(active.headers['content-type'], 'application/octet-stream');
+            }
+            const cachedActive = await new Promise((resolve, reject) => {
+                http.get(`http://127.0.0.1:${uploadServer.address().port}/cache/images/active.html`, (res) => {
+                    res.resume();
+                    res.on('end', () => resolve(res));
+                }).on('error', reject);
+            });
+            assert.strictEqual(cachedActive.headers['content-type'], 'application/octet-stream');
+            assert.strictEqual(cachedActive.headers['content-disposition'], 'attachment');
+            assert.strictEqual(cachedActive.headers['x-content-type-options'], 'nosniff');
+            const cachedRaster = await new Promise((resolve, reject) => {
+                http.get(`http://127.0.0.1:${uploadServer.address().port}/cache/images/channel-logo.png`, (res) => {
+                    res.resume();
+                    res.on('end', () => resolve(res));
+                }).on('error', reject);
+            });
+            assert.strictEqual(cachedRaster.headers['content-type'], 'image/png');
+            assert.strictEqual(cachedRaster.headers['content-disposition'], undefined);
         } finally {
             await new Promise((resolve) => uploadServer.close(resolve));
         }
