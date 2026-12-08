@@ -19,12 +19,12 @@
     "angular": "^1.8.0",
     "angular-router-browserify": "0.0.2",
     "angular-sanitize": "^1.8.2",
-    "angular-vs-repeat": "2.0.13",
+    "angular-vs-repeat": "2.0.14",
     "axios": "^1.22.0",
-    "body-parser": "^1.19.0",
+    "body-parser": "1.20.9",
     "diskdb": "0.1.17",
-    "express": "^4.17.1",
-    "express-fileupload": "^1.2.1",
+    "express": "4.22.3",
+    "express-fileupload": "1.6.0",
     "express-rate-limit": "5.5.1",
     "i18next": "^20.6.1",
     "i18next-http-backend": "^4.1.2",
@@ -32,7 +32,7 @@
     "JSONStream": "1.0.5",
     "merge": "2.1.1",
     "ng-i18next": "^1.0.7",
-    "node-graceful-shutdown": "1.1.0",
+    "node-graceful-shutdown": "1.1.6",
     "node-ssdp": "^4.0.0",
     "quickselect": "2.0.0",
     "random-js": "2.1.0",
@@ -42,25 +42,23 @@
   },
   "bin": "dist/index.js",
   "devDependencies": {
-    "@babel/cli": "^7.8.4",
-    "@babel/core": "^7.9.0",
-    "@babel/plugin-proposal-class-properties": "^7.8.3",
-    "@babel/preset-env": "^7.9.5",
-    "@commitlint/cli": "^12.1.4",
-    "@commitlint/config-conventional": "^12.1.4",
-    "browserify": "^16.5.1",
-    "copyfiles": "^2.2.0",
-    "del-cli": "^3.0.0",
-    "nexe": "^3.3.7",
-    "nodemon": "^2.0.3",
-    "watchify": "^3.11.1"
+    "@babel/cli": "8.1.5",
+    "@babel/core": "8.1.5",
+    "@babel/plugin-transform-class-properties": "8.1.5",
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0",
+    "browserify": "17.0.1",
+    "del-cli": "8.0.1",
+    "nexe": "5.0.0-beta.4",
+    "nodemon": "3.1.14",
+    "watchify": "4.0.0"
   },
   "overrides": {
     "merge": "2.1.1"
   },
   "babel": {
     "plugins": [
-      "@babel/plugin-proposal-class-properties"
+      "@babel/plugin-transform-class-properties"
     ]
   }
 }

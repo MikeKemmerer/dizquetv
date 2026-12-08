@@ -15,11 +15,28 @@ const ChannelDB = require('../src/dao/channel-db');
 const ChannelService = require('../src/services/channel-service');
 const FillerDB = require('../src/dao/filler-db');
 const databaseMigration = require('../src/database-migration');
+const helperFuncs = require('../src/helperFuncs');
 
 async function run() {
     const serverI18n = require('i18next').createInstance();
     await configureServerI18n(serverI18n);
     assert.strictEqual(serverI18n.t('event.server_started'), 'Server Started');
+
+    const channelStart = 1700000000000;
+    const futureProgram = helperFuncs.getCurrentProgramAndTimeElapsed(channelStart - 1500, {
+        startTime: channelStart,
+        duration: 2000,
+        programs: [{duration: 1000}, {duration: 1000}]
+    });
+    assert.strictEqual(futureProgram.programIndex, -1);
+    assert.strictEqual(futureProgram.program.duration, 1500);
+    const activeProgram = helperFuncs.getCurrentProgramAndTimeElapsed(channelStart + 500, {
+        startTime: channelStart,
+        duration: 2000,
+        programs: [{duration: 1000}, {duration: 1000}]
+    });
+    assert.strictEqual(activeProgram.programIndex, 0);
+    assert.strictEqual(activeProgram.timeElapsed, 500);
 
     assert.strictEqual(safeUploadName('channel-logo.png'), 'channel-logo.png');
     assert.strictEqual(safeUploadName('../outside.png'), null);
@@ -244,6 +261,23 @@ async function run() {
         assert.strictEqual(await ffmpegInfo.getVersion(), '7.1');
 
         const plex = new Plex({uri: baseUrl, accessToken: 'synthetic-test-token'});
+        const signIn = new Plex({uri: baseUrl});
+        let signInRequest;
+        signIn.doRequest = async (request) => {
+            signInRequest = request;
+            return {
+                statusCode: 201,
+                body: JSON.stringify({user: {authToken: 'synthetic-sign-in-token'}})
+            };
+        };
+        assert.deepStrictEqual(await signIn.SignIn('synthetic-user', 'synthetic-password'), {
+            accessToken: 'synthetic-sign-in-token'
+        });
+        assert.deepStrictEqual(signInRequest.form, {
+            'user[login]': 'synthetic-user',
+            'user[password]': 'synthetic-password'
+        });
+
         const metadata = await plex.Get('/library/sections');
         assert.deepStrictEqual(metadata, {Metadata: []});
         assert.strictEqual(seen[0].token, 'synthetic-test-token');

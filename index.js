@@ -7,6 +7,7 @@ const express = require('express')
 const bodyParser = require('body-parser')
 const fileUpload = require('express-fileupload');
 const i18next = require('i18next');
+const i18nextMiddleware = require('i18next-http-middleware/cjs');
 const configureServerI18n = require('./src/services/configure-server-i18n');
 
 const api = require('./src/api')
