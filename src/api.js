@@ -12,6 +12,7 @@ const timeSlotsService = require('./services/time-slots-service');
 const randomSlotsService = require('./services/random-slots-service');
 const throttle = require('./services/throttle');
 const safeUploadName = require('./services/safe-upload-name');
+const rateLimit = require('express-rate-limit');
 
 function safeString(object) {
   let o = object;
@@ -29,6 +30,11 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
     let m3uService = _m3uService;
     const router = express.Router()
     const plexServerDB = new PlexServerDB(channelService, fillerDB, customShowDB, db);
+    const uploadRateLimit = rateLimit({
+        windowMs: 60 * 1000,
+        max: 30,
+        message: 'Too many image uploads; please try again later.'
+    });
 
     router.get('/api/version', async (req, res) => {
       try {
@@ -357,7 +363,7 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
       }
     })
 
-    router.post('/api/upload/image', async (req, res) => {
+    router.post('/api/upload/image', uploadRateLimit, async (req, res) => {
       try {
         if(!req.files || !req.files.image || Array.isArray(req.files.image)) {
             return res.status(400).send({
@@ -1058,4 +1064,3 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
 
     return router
 }
-

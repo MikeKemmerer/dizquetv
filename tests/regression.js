@@ -23,7 +23,8 @@ async function run() {
     const uploadLayer = uploadRouter.stack.find((layer) => (
         layer.route && layer.route.path === '/api/upload/image'
     ));
-    const uploadHandler = uploadLayer.route.stack[0].handle;
+    const uploadRateLimit = uploadLayer.route.stack[0].handle;
+    const uploadHandler = uploadLayer.route.stack[1].handle;
     process.env.DATABASE = uploadRoot;
 
     async function uploadNamedFile(name) {
@@ -69,6 +70,27 @@ async function run() {
             fs.readFileSync(path.join(uploadRoot, 'images', 'uploads', 'channel-logo.png'), 'utf8'),
             'x'
         );
+
+        for (let i = 0; i <= 30; i++) {
+            const response = {
+                headersSent: false,
+                setHeader: () => {},
+                status(code) {
+                    this.statusCode = code;
+                    return this;
+                },
+                send() {
+                    return this;
+                }
+            };
+            await new Promise((resolve) => {
+                response.send = resolve;
+                uploadRateLimit({ip: '198.51.100.10'}, response, resolve);
+            });
+            if (i === 30) {
+                assert.strictEqual(response.statusCode, 429);
+            }
+        }
     } finally {
         if (fs.rmSync) {
             fs.rmSync(uploadRoot, {recursive: true, force: true});
