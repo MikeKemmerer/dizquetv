@@ -17,7 +17,7 @@ module.exports = function imageStatic(directory) {
     return express.static(directory, {
         setHeaders(res, filename) {
             const relativePath = path.relative(directory, filename);
-            if (relativePath.split(path.sep)[0] === 'uploads') {
+            if (relativePath.split(path.sep)[0].toLowerCase() === 'uploads') {
                 setImageHeaders(res, rasterExtensions.has(path.extname(filename).toLowerCase()));
             }
         }
