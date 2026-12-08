@@ -22,6 +22,33 @@ const databaseMigration = require('../src/database-migration');
 const helperFuncs = require('../src/helperFuncs');
 
 async function run() {
+    const streamedPrograms = [{title: 'First', duration: 1000}, {title: 'Second', duration: 2000}];
+    const channelApp = express();
+    channelApp.use(api.router({}, {
+        getChannel: async (number) => number === 12 ? {programs: streamedPrograms} : null
+    }, {}, {}, {}, {}, {}, {}, {}));
+    const channelServer = await new Promise((resolve) => {
+        const listener = channelApp.listen(0, '127.0.0.1', () => resolve(listener));
+    });
+    try {
+        for (const [number, expectedStatus] of [[12, 200], [13, 404]]) {
+            const result = await new Promise((resolve, reject) => {
+                http.get(`http://127.0.0.1:${channelServer.address().port}/api/channel/programs/${number}`, (response) => {
+                    let body = '';
+                    response.setEncoding('utf8');
+                    response.on('data', (chunk) => { body += chunk; });
+                    response.on('end', () => resolve({status: response.statusCode, body}));
+                }).on('error', reject);
+            });
+            assert.strictEqual(result.status, expectedStatus);
+            if (expectedStatus === 200) {
+                assert.deepStrictEqual(JSON.parse(result.body), streamedPrograms);
+            }
+        }
+    } finally {
+        await new Promise((resolve) => channelServer.close(resolve));
+    }
+
     const identifiers = new Set(Array.from({length: 100}, () => uuidv4()));
     assert.strictEqual(identifiers.size, 100);
     for (const id of identifiers) {
