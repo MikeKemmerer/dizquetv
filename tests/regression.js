@@ -10,8 +10,17 @@ const api = require('../src/api');
 const FFMPEGInfo = require('../src/ffmpeg-info');
 const Plex = require('../src/plex');
 const CacheImageService = require('../src/services/cache-image-service');
+const configureServerI18n = require('../src/services/configure-server-i18n');
+const ChannelDB = require('../src/dao/channel-db');
+const ChannelService = require('../src/services/channel-service');
+const FillerDB = require('../src/dao/filler-db');
+const databaseMigration = require('../src/database-migration');
 
 async function run() {
+    const serverI18n = require('i18next').createInstance();
+    await configureServerI18n(serverI18n);
+    assert.strictEqual(serverI18n.t('event.server_started'), 'Server Started');
+
     assert.strictEqual(safeUploadName('channel-logo.png'), 'channel-logo.png');
     assert.strictEqual(safeUploadName('../outside.png'), null);
     assert.strictEqual(safeUploadName('..\\outside.png'), null);
@@ -110,6 +119,95 @@ async function run() {
             fs.rmSync(databaseRoot, {recursive: true, force: true});
         } else {
             fs.rmdirSync(databaseRoot, {recursive: true});
+        }
+    }
+
+    const channelRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dizquetv-channel-'));
+    try {
+        const channelDirectory = path.join(channelRoot, 'channels');
+        fs.mkdirSync(channelDirectory);
+        const channelDB = new ChannelDB(channelDirectory);
+        const channelService = new ChannelService(channelDB);
+        const channel = {
+            number: 12,
+            name: 'Synthetic channel',
+            startTime: 1700000000000,
+            fillerCollections: [],
+            fallback: [],
+            programs: [
+                {key: 'first', duration: 1000, startTime: 1700000000000},
+                {key: 'second', duration: 2000, startTime: 1700000001000}
+            ]
+        };
+        await channelService.saveChannel(12, channel);
+        const savedChannel = await channelDB.getChannel(12);
+        assert.strictEqual(savedChannel.startTime, 1700000000000);
+        assert.deepStrictEqual(savedChannel.programs.map((program) => program.key), ['first', 'second']);
+        assert.deepStrictEqual(savedChannel.programs.map((program) => program.startTime), [1700000000000, 1700000001000]);
+        assert.strictEqual(savedChannel.duration, 3000);
+    } finally {
+        if (fs.rmSync) {
+            fs.rmSync(channelRoot, {recursive: true, force: true});
+        } else {
+            fs.rmdirSync(channelRoot, {recursive: true});
+        }
+    }
+
+    const fillerRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dizquetv-filler-'));
+    try {
+        const fillerId = 'synthetic-filler';
+        const currentChannel = {
+            number: 12,
+            name: 'Synthetic channel',
+            fillerCollections: [{id: fillerId}]
+        };
+        const channelUpdates = [];
+        const channelService = {
+            getAllChannelNumbers: async () => [12],
+            getChannel: async () => currentChannel,
+            saveChannel: async (number, channel) => channelUpdates.push({number, channel})
+        };
+        const fillerDB = new FillerDB(fillerRoot, channelService);
+        fs.writeFileSync(path.join(fillerRoot, `${fillerId}.json`), '{}');
+        await fillerDB.deleteFiller(fillerId);
+        assert.strictEqual(channelUpdates.length, 1);
+        assert.deepStrictEqual(channelUpdates[0].channel.fillerCollections, []);
+        assert.strictEqual(fs.existsSync(path.join(fillerRoot, `${fillerId}.json`)), false);
+    } finally {
+        if (fs.rmSync) {
+            fs.rmSync(fillerRoot, {recursive: true, force: true});
+        } else {
+            fs.rmdirSync(fillerRoot, {recursive: true});
+        }
+    }
+
+    const migrationRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dizquetv-migration-'));
+    try {
+        const migrationChannels = path.join(migrationRoot, 'channels');
+        fs.mkdirSync(migrationChannels);
+        const fixture = {
+            number: 12,
+            name: 'Synthetic 1.5.5 channel',
+            startTime: 1700000000000,
+            duration: 3000,
+            fillerCollections: [],
+            programs: [
+                {key: 'first', duration: 1000, startTime: 1700000000000},
+                {key: 'second', duration: 2000, startTime: 1700000001000}
+            ]
+        };
+        fs.writeFileSync(path.join(migrationChannels, '12.json'), JSON.stringify(fixture));
+        const migrationDB = diskdb.connect(migrationRoot, ['db-version']);
+        migrationDB['db-version'].save({version: 805});
+        databaseMigration.initDB(migrationDB, new ChannelDB(migrationChannels), path.resolve(__dirname, '..'));
+        const afterMigration = JSON.parse(fs.readFileSync(path.join(migrationChannels, '12.json'), 'utf8'));
+        assert.deepStrictEqual(afterMigration, fixture);
+        assert.strictEqual(migrationDB['db-version'].find()[0].version, 805);
+    } finally {
+        if (fs.rmSync) {
+            fs.rmSync(migrationRoot, {recursive: true, force: true});
+        } else {
+            fs.rmdirSync(migrationRoot, {recursive: true});
         }
     }
 

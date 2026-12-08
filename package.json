@@ -27,7 +27,6 @@
     "express-fileupload": "^1.2.1",
     "express-rate-limit": "5.5.1",
     "i18next": "^20.6.1",
-    "i18next-fs-backend": "^1.2.0",
     "i18next-http-backend": "^4.1.2",
     "i18next-http-middleware": "^3.1.4",
     "JSONStream": "1.0.5",

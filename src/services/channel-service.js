@@ -26,13 +26,13 @@ class ChannelService extends events.EventEmitter {
             this.onDemandService.fixupChannelBeforeSave( channel );
         }
         channelCache.saveChannelConfig( number, channel);
-        await channelDB.saveChannel( number, channel );
+        await this.channelDB.saveChannel( number, channel );
 
         this.emit('channel-update', { channelNumber: number,  channel: channel, ignoreOnDemand: ignoreOnDemand} );
     }
 
     async deleteChannel(number) {
-        await channelDB.deleteChannel( number );
+        await this.channelDB.deleteChannel( number );
         this.emit('channel-update', { channelNumber: number,  channel: null} );
 
         channelCache.clear();

@@ -7,8 +7,7 @@ const express = require('express')
 const bodyParser = require('body-parser')
 const fileUpload = require('express-fileupload');
 const i18next = require('i18next');
-const i18nextMiddleware = require('i18next-http-middleware/cjs');
-const i18nextBackend = require('i18next-fs-backend/cjs');
+const configureServerI18n = require('./src/services/configure-server-i18n');
 
 const api = require('./src/api')
 const dbMigration = require('./src/database-migration');
@@ -130,21 +129,7 @@ activeChannelService = new ActiveChannelService(onDemandService, channelService)
 
 eventService = new EventService();
 
-i18next
-    .use(i18nextBackend)
-    .use(i18nextMiddleware.LanguageDetector)
-    .init({
-        // debug: true,
-        initImmediate: false,
-        backend: {
-            loadPath: path.join(__dirname, '/locales/server/{{lng}}.json'),
-            addPath: path.join(__dirname, '/locales/server/{{lng}}.json')
-        },
-        lng: 'en',
-        fallbackLng: 'en',
-        supportedLngs: ['en'],
-        preload: ['en'],
-    });
+configureServerI18n(i18next);
 
 
 const guideService = new TVGuideService(xmltv, db, cacheImageService, null, i18next);
