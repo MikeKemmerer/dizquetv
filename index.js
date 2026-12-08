@@ -142,6 +142,7 @@ i18next
         },
         lng: 'en',
         fallbackLng: 'en',
+        supportedLngs: ['en'],
         preload: ['en'],
     });
 
@@ -258,7 +259,11 @@ app.use(
 );
 
 app.use(fileUpload({
-    createParentPath: true
+    createParentPath: true,
+    abortOnLimit: true,
+    limits: {
+        fileSize: 25 * 1024 * 1024
+    }
 }));
 app.use(bodyParser.json({limit: '50mb'}))
 

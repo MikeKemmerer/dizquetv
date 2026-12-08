@@ -1,6 +1,8 @@
 const fs = require('fs');
 const express = require('express');
-const request = require('request');
+const path = require('path');
+const axios = require('axios');
+const stream = require('stream');
 
 /**
  * Manager a cache in disk for external images.
@@ -83,26 +85,33 @@ class CacheImageService {
      * @memberof CacheImageService
      */
     async requestImageAndStore(url, dbFile) {
-        return new Promise( async(resolve, reject) => {
-            const requestConfiguration = {
-                method: 'get',
-                url
-            };
+        const response = await axios.get(url, {
+            responseType: 'stream',
+            timeout: 30000,
+            maxRedirects: 3
+        });
+        const mimeType = response.headers['content-type'];
+        const destination = path.join(this.cacheService.cachePath, this.imageCacheFolder, dbFile.url);
 
-            request(requestConfiguration, (err, res) => {
-                if (err) {
-                    reject(err);
-                } else {
-                    const mimeType = res.headers['content-type'];
-                    this.db.update({_id: dbFile._id}, {url: dbFile.url, mimeType});
-                    request(requestConfiguration)
-                    .pipe(fs.createWriteStream(`${this.cacheService.cachePath}/${this.imageCacheFolder}/${dbFile.url}`))
-                    .on('close', () =>{
-                        resolve(mimeType);
-                    });
+        return new Promise((resolve, reject) => {
+            let size = 0;
+            const sizeLimit = new stream.Transform({
+                transform(chunk, encoding, callback) {
+                    size += chunk.length;
+                    if (size > 25 * 1024 * 1024) {
+                        return callback(Error('Image exceeds the maximum cache size'));
+                    }
+                    callback(null, chunk);
                 }
             });
-
+            const output = fs.createWriteStream(destination);
+            stream.pipeline(response.data, sizeLimit, output, (err) => {
+                if (err) {
+                    return reject(err);
+                }
+                this.db.update({_id: dbFile._id}, {url: dbFile.url, mimeType});
+                resolve(mimeType);
+            });
         });
     }
 

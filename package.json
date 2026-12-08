@@ -4,7 +4,7 @@
   "description": "Create LiveTV channels from your Plex media",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node tests/regression.js",
     "start": "node index.js",
     "build": "browserify ./web/app.js -o ./web/public/bundle.js",
     "dev-client": "watchify ./web/app.js -o ./web/public/bundle.js",
@@ -20,14 +20,14 @@
     "angular-router-browserify": "0.0.2",
     "angular-sanitize": "^1.8.2",
     "angular-vs-repeat": "2.0.13",
-    "axios": "^0.21.1",
+    "axios": "^1.22.0",
     "body-parser": "^1.19.0",
     "diskdb": "0.1.17",
     "express": "^4.17.1",
     "express-fileupload": "^1.2.1",
-    "i18next": "^20.3.2",
-    "i18next-fs-backend": "^1.1.1",
-    "i18next-http-backend": "^1.2.6",
+    "i18next": "^20.6.1",
+    "i18next-fs-backend": "^1.2.0",
+    "i18next-http-backend": "^4.1.2",
     "i18next-http-middleware": "^3.1.4",
     "JSONStream": "1.0.5",
     "merge": "2.1.1",
@@ -36,9 +36,8 @@
     "node-ssdp": "^4.0.0",
     "quickselect": "2.0.0",
     "random-js": "2.1.0",
-    "request": "^2.88.2",
     "uuid": "9.0.1",
-    "unzipper": "0.10.14",
+    "unzipper": "^0.12.5",
     "xml-writer": "^1.7.0"
   },
   "bin": "dist/index.js",
@@ -55,6 +54,9 @@
     "nexe": "^3.3.7",
     "nodemon": "^2.0.3",
     "watchify": "^3.11.1"
+  },
+  "overrides": {
+    "merge": "2.1.1"
   },
   "babel": {
     "plugins": [

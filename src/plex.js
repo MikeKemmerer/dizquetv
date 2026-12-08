@@ -1,4 +1,4 @@
-const request = require('request')
+const axios = require('axios')
 class Plex {
     constructor(opts) {
         this._accessToken = typeof opts.accessToken !== 'undefined' ? opts.accessToken : ''
@@ -29,52 +29,56 @@ class Plex {
 
     get URL() { return `${this._server.uri}` }
 
-    SignIn(username, password) {
-        return new Promise((resolve, reject) => {
-            if (typeof username === 'undefined' || typeof password === 'undefined')
-                reject("Plex 'SignIn' Error - No Username or Password was provided to sign in.")
-            var req = {
+    async SignIn(username, password) {
+        if (typeof username === 'undefined' || typeof password === 'undefined') {
+            throw Error("Plex 'SignIn' Error - No Username or Password was provided to sign in.")
+        }
+        try {
+            const response = await this.doRequest({
                 method: 'post',
                 url: 'https://plex.tv/users/sign_in.json',
-                headers: this._headers,
+                headers: Object.assign({}, this._headers),
                 form: {
-                    user: {
-                        login: username,
-                        password: password
-                    }
-                },
-                jar: false
-            }
-            request(req, (err, res, body) => {
-                if (err || res.statusCode !== 201)
-                    reject("Plex 'SignIn' Error - Username/Email and Password is incorrect!.")
-                else {
-                    this._accessToken = JSON.parse(body).user.authToken
-                    resolve({ accessToken: this._accessToken })
-                }
-            })
-        })
-    }
-
-    doRequest(req) {
-        return new Promise( (resolve, reject) => {
-            request( req, (err, res) => {
-                if (err) {
-                    reject(err);
-                } else if ((res.statusCode < 200) || (res.statusCode >= 300) ) {
-                    reject( Error(`Request returned status code ${res.statusCode}`) );
-                } else {
-                    resolve(res);
+                    'user[login]': username,
+                    'user[password]': password
                 }
             });
+            if (response.statusCode !== 201) {
+                throw Error('Unexpected sign-in response');
+            }
+            this._accessToken = JSON.parse(response.body).user.authToken;
+            return { accessToken: this._accessToken };
+        } catch (err) {
+            throw Error("Plex 'SignIn' Error - Username/Email and Password is incorrect!.");
+        }
+    }
+
+    async doRequest(req) {
+        const response = await axios.request({
+            method: req.method,
+            url: req.url,
+            headers: req.headers,
+            params: req.qs,
+            data: typeof req.form === 'undefined' ? undefined : new URLSearchParams(req.form),
+            responseType: 'text',
+            timeout: 30000,
+            maxRedirects: 0,
+            validateStatus: () => true
         });
+        if ((response.status < 200) || (response.status >= 300)) {
+            throw Error(`Request returned status code ${response.status}`);
+        }
+        return {
+            statusCode: response.status,
+            body: response.data
+        };
     }
 
     async Get(path, optionalHeaders = {}) {
         let req = {
             method: 'get',
             url: `${this.URL}${path}`,
-            headers: this._headers,
+            headers: Object.assign({}, this._headers),
             jar: false
         }
         Object.assign(req, optionalHeaders)
@@ -90,45 +94,46 @@ class Plex {
         var req = {
             method: 'put',
             url: `${this.URL}${path}`,
-            headers: this._headers,
+            headers: Object.assign({}, this._headers),
             qs: query,
             jar: false
         }
         Object.assign(req, optionalHeaders)
         req.headers['X-Plex-Token'] = this._accessToken
-        await new Promise((resolve, reject) => {
-            if (this._accessToken === '')
-                reject("No Plex token provided. Please use the SignIn method or provide a X-Plex-Token in the Plex constructor.")
-            else
-                request(req, (err, res) => {
-                    if (err || res.statusCode !== 200)
-                        reject(`Plex 'Put' request failed. URL: ${this.URL}${path}`)
-                    else
-                        resolve(res.body)
-                })
-        })
+        if (this._accessToken === '') {
+            throw Error("No Plex token provided. Please use the SignIn method or provide a X-Plex-Token in the Plex constructor.");
+        }
+        try {
+            const res = await this.doRequest(req);
+            if (res.statusCode !== 200) {
+                throw Error('Unexpected response');
+            }
+        } catch (err) {
+            throw Error(`Plex 'Put' request failed. URL: ${this.URL}${path}`);
+        }
     }
-    Post(path, query = {}, optionalHeaders = {}) {
+    async Post(path, query = {}, optionalHeaders = {}) {
         var req = {
             method: 'post',
             url: `${this.URL}${path}`,
-            headers: this._headers,
+            headers: Object.assign({}, this._headers),
             qs: query,
             jar: false
         }
         Object.assign(req, optionalHeaders)
         req.headers['X-Plex-Token'] = this._accessToken
-        return new Promise((resolve, reject) => {
-            if (this._accessToken === '')
-                reject("No Plex token provided. Please use the SignIn method or provide a X-Plex-Token in the Plex constructor.")
-            else
-                request(req, (err, res) => {
-                    if (err || res.statusCode !== 200)
-                        reject(`Plex 'Post' request failed. URL: ${this.URL}${path}`)
-                    else
-                        resolve(res.body)
-                })
-        })
+        if (this._accessToken === '') {
+            throw Error("No Plex token provided. Please use the SignIn method or provide a X-Plex-Token in the Plex constructor.");
+        }
+        try {
+            const res = await this.doRequest(req);
+            if (res.statusCode !== 200) {
+                throw Error('Unexpected response');
+            }
+            return res.body;
+        } catch (err) {
+            throw Error(`Plex 'Post' request failed. URL: ${this.URL}${path}`);
+        }
     }
     async checkServerStatus() {
         try {

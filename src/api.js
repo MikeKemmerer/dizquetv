@@ -11,6 +11,7 @@ const Plex = require("./plex.js");
 const timeSlotsService = require('./services/time-slots-service');
 const randomSlotsService = require('./services/random-slots-service');
 const throttle = require('./services/throttle');
+const safeUploadName = require('./services/safe-upload-name');
 
 function safeString(object) {
   let o = object;
@@ -358,28 +359,37 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
 
     router.post('/api/upload/image', async (req, res) => {
       try {
-        if(!req.files) {
-            res.send({
+        if(!req.files || !req.files.image || Array.isArray(req.files.image)) {
+            return res.status(400).send({
                 status: false,
-                message: 'No file uploaded'
-            });
-        } else {
-            const logo = req.files.image;
-            logo.mv(path.join(process.env.DATABASE, '/images/uploads/', logo.name));
-            
-            res.send({
-                status: true,
-                message: 'File is uploaded',
-                data: {
-                    name: logo.name,
-                    mimetype: logo.mimetype,
-                    size: logo.size,
-                    fileUrl: `${req.protocol}://${req.get('host')}/images/uploads/${logo.name}`
-                }
+                message: 'A single image file is required'
             });
         }
+
+        const logo = req.files.image;
+        const name = safeUploadName(logo.name);
+        if (name === null) {
+            return res.status(400).send({
+                status: false,
+                message: 'Invalid file name'
+            });
+        }
+
+        const uploadDirectory = path.resolve(process.env.DATABASE, 'images', 'uploads');
+        await logo.mv(path.join(uploadDirectory, name));
+
+        res.send({
+            status: true,
+            message: 'File is uploaded',
+            data: {
+                name,
+                mimetype: logo.mimetype,
+                size: logo.size,
+                fileUrl: `${req.protocol}://${req.get('host')}/images/uploads/${encodeURIComponent(name)}`
+            }
+        });
       } catch (err) {
-          res.status(500).send(err);
+          res.status(500).send('error');
       }
     })
 
@@ -1048,5 +1058,4 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
 
     return router
 }
-
 
