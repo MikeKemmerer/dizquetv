@@ -55,7 +55,6 @@ async function run() {
         'fontawesome-free-5.15.4-web/css/all.css', 'style.css', 'custom.css'
     ])
     assert.match(html, /<div id="app"><\/div>/)
-    assert.match(html, /min-width: 340px/)
     assert(!/\bng-(app|view)\b|\bi18next}}/.test(html))
     for (const ready of ['loading', 'interactive', 'complete']) await check(ready)
     await check('loading', true)

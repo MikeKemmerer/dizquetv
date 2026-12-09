@@ -248,7 +248,13 @@ async function run() {
         await page.waitForFunction(() => document.querySelectorAll('.guide-channel-row .guide-program').length === 6)
         const heights = () => guideRows.evaluateAll(rows => rows.map(row => row.getBoundingClientRect().height))
         const beforeImages = await heights()
-        assert(Math.max(...beforeImages) - Math.min(...beforeImages) < 1, 'Rows differ before images finish loading')
+        assert(Math.max(...beforeImages) - Math.min(...beforeImages) < 1,
+            `Rows differ before images finish loading: ${JSON.stringify(await guideRows.evaluateAll(rows =>
+                rows.map(row => ({ height: row.getBoundingClientRect().height,
+                    identity: row.querySelector('.guide-identity').getBoundingClientRect().height,
+                    logo: row.querySelector('.guide-logo').getBoundingClientRect().height,
+                    image: row.querySelector('img')?.getBoundingClientRect().height,
+                    program: row.querySelector('.guide-program').getBoundingClientRect().height }))))}`)
         assert.equal(await page.locator('img[src$="/delayed.svg"]').evaluate(img => img.complete), false)
         releaseLogo()
         await page.waitForFunction(() => [...document.querySelectorAll('.guide-logo img')].every(img => img.complete))
