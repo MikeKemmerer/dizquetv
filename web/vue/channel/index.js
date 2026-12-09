@@ -1,4 +1,4 @@
-const { h, onBeforeUnmount, onMounted, reactive, ref, watch } = require('vue')
+const { h, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } = require('vue')
 const { ToolHelp, WatermarkPreview } = require('../channel-help')
 
 const MAX_CHANNEL_NUMBER = 9999
@@ -1335,9 +1335,17 @@ module.exports = {
                     showTools.value ? h('button', {
                         type: 'button',
                         class: 'btn btn-outline-info',
-                        onClick: () => {
+                        onClick: async () => {
+                            const viewport = programListViewport.value
+                            const scrollTop = viewport ? viewport.scrollTop : 0
                             toolsPosition.value = toolsPosition.value === 'left' ? 'right' : 'left'
                             if (typeof localStorage !== 'undefined') localStorage.setItem('channel-tools-position', toolsPosition.value)
+                            await nextTick()
+                            if (viewport && viewport === programListViewport.value) {
+                                // Moving the keyed scroller can reset its native scroll offset.
+                                viewport.scrollTop = scrollTop
+                                updateCurrentStartIndex(viewport)
+                            }
                         },
                     }, `Tools: ${toolsPosition.value}`) : null,
                     h('button', { type: 'button', class: 'btn btn-primary', onClick: showPlexLibrary }, '+'),
