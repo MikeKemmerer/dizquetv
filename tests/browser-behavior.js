@@ -376,6 +376,75 @@ async function run() {
                 element === document.querySelector('.programming-panes') && element.scrollTop === 240), true,
             'Switching tool position or expansion reset the virtualized program list')
         }
+        for (const viewport of [{ width: 1920, height: 900 }, { width: 1920, height: 600 }]) {
+            await page.setViewportSize(viewport)
+            for (const position of ['left', 'right']) {
+                if (!await toolsEditor.getByRole('button', { name: `Tools: ${position}`, exact: true }).count()) {
+                    await toolsEditor.getByRole('button', { name: /^Tools: / }).click()
+                }
+                for (const expanded of [false, true]) {
+                    const toggle = expanded ? 'More Tools' : 'Less Tools'
+                    if (await toolsEditor.getByRole('button', { name: toggle, exact: true }).count()) {
+                        await toolsEditor.getByRole('button', { name: toggle, exact: true }).click()
+                    }
+                    await toolsEditor.locator('.tools-pane').evaluate(element => { element.scrollTop = 0 })
+                    await assertToolPlacement(position)
+                    const wide = await toolsEditor.evaluate(element => {
+                        const tools = element.querySelector('.tools-pane')
+                        const pane = tools.getBoundingClientRect()
+                        const buttons = [...tools.querySelectorAll('.channel-tool > button')]
+                        const first = buttons[0].getBoundingClientRect()
+                        const groups = [...tools.querySelectorAll('.channel-tool')].slice(0, 2)
+                            .map(item => item.getBoundingClientRect())
+                        return {
+                            editorWidth: element.getBoundingClientRect().width,
+                            toolsWidth: pane.width,
+                            columns: groups[0].top === groups[1].top && groups[0].right <= groups[1].left,
+                            firstActionVisible: first.top >= pane.top && first.bottom <= pane.bottom,
+                            toolCount: buttons.length,
+                        }
+                    })
+                    assert(wide.editorWidth > 1500 && wide.toolsWidth > 700 &&
+                        wide.columns && wide.firstActionVisible,
+                    `Wide editor wastes space or buries actions below settings: ${JSON.stringify(wide)}`)
+                    assert.equal(wide.toolCount, expanded ? 30 : 20)
+                    if (expanded) {
+                        for (const [action, label] of [
+                            ['Block Shuffle', 'Episodes per show block:'],
+                            ['Replicate', 'Replicas:'],
+                            ['Replicate & Shuffle', 'Shuffled replicas:'],
+                            ['Pad Times', 'Padding interval:'],
+                            ['Add Breaks', 'Minimum break (seconds):'],
+                            ['Reruns', 'Rerun start hour:'],
+                            ['Restrict Hours', 'Restrict end hour:'],
+                            ['Channel at Night', 'Night redirect target:'],
+                            ['Rewind', 'Slide amount:'],
+                        ]) {
+                            const group = toolsEditor.locator('.channel-tool').filter({
+                                has: page.getByRole('button', { name: action, exact: true }),
+                            })
+                            assert.equal(await group.getByLabel(label).count(), 1,
+                                `${action} lost its associated setting`)
+                        }
+                        const count = toolsEditor.getByLabel('Episodes per show block:', { exact: true })
+                        await count.fill('3')
+                        await toolsEditor.getByRole('button', { name: /^Tools: / }).click()
+                        assert.equal(await count.inputValue(), '3', 'Moving tools lost an edited option')
+                        await count.fill('1')
+                        await toolsEditor.getByRole('button', { name: /^Tools: / }).click()
+                    }
+                    await toolsEditor.getByRole('button', { name: 'Re-evaluate Random Slots', exact: true })
+                        .scrollIntoViewIfNeeded()
+                }
+            }
+        }
+        await page.setViewportSize({ width: 1280, height: 900 })
+        if (await toolsEditor.getByRole('button', { name: 'Tools: right', exact: true }).count()) {
+            await toolsEditor.getByRole('button', { name: /^Tools: / }).click()
+        }
+        if (await toolsEditor.getByRole('button', { name: 'Less Tools', exact: true }).count()) {
+            await toolsEditor.getByRole('button', { name: 'Less Tools', exact: true }).click()
+        }
         await toolsEditor.getByRole('button', { name: 'More Tools', exact: true }).click()
         await toolsEditor.getByRole('button', { name: 'Cancel', exact: true }).click()
         await page.goto(`${origin}/#!/guide`)

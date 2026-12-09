@@ -1256,6 +1256,69 @@ module.exports = {
                 'Pad Times', 'Add Breaks', 'Reruns', 'Restrict Hours', 'Channel at Night',
             ])
             const visibleButtons = buttons.filter(([title]) => advancedTools.value || !advancedButtonTitles.has(title))
+            const toolOptions = advancedTools.value ? {
+                'Block Shuffle': [
+                    input('Episodes per show block:', blockCount.value, value => { blockCount.value = Number(value) }, { type: 'number', min: 1, max: 10 }),
+                    check('Randomize block order', randomizeBlockShuffle.value, value => { randomizeBlockShuffle.value = value }),
+                ],
+                'Replicate': [
+                    input('Replicas:', replicaCount.value, value => { replicaCount.value = Number(value) }, { type: 'number', min: 2, max: maxReplicas() }),
+                ],
+                'Replicate & Shuffle': [
+                    input('Shuffled replicas:', randomReplicaCount.value, value => { randomReplicaCount.value = Number(value) }, { type: 'number', min: 2, max: maxReplicas() }),
+                ],
+                'Pad Times': [
+                    optionList(PAD_TIME_OPTIONS.map(option => ({ id: option.key, description: option.description })),
+                        paddingMode.value, value => { paddingMode.value = value }, 'Padding interval:'),
+                ],
+                'Add Breaks': [
+                    input('Break after (minutes):', breakAfter.value, value => { breakAfter.value = Number(value) }, { type: 'number', min: 1 }),
+                    input('Minimum break (seconds):', minBreakSize.value, value => { minBreakSize.value = Number(value) }, { type: 'number', min: 1 }),
+                    input('Maximum break (seconds):', maxBreakSize.value, value => { maxBreakSize.value = Number(value) }, { type: 'number', min: 1 }),
+                ],
+                'Reruns': [
+                    input('Rerun start hour:', rerunStart.value, value => { rerunStart.value = Number(value) }, { type: 'number', min: 0, max: 23 }),
+                    input('Rerun block size (hours):', rerunBlockSize.value, value => { rerunBlockSize.value = Number(value) }, { type: 'number', min: 4, max: 12 }),
+                    input('Rerun repeats:', rerunRepeats.value, value => { rerunRepeats.value = Number(value) }, { type: 'number', min: 2 }),
+                ],
+                'Restrict Hours': [
+                    input('Restrict start hour:', nightStart.value, value => { nightStart.value = Number(value) }, { type: 'number', min: 0, max: 23 }),
+                    input('Restrict end hour:', nightEnd.value, value => { nightEnd.value = Number(value) }, { type: 'number', min: 0, max: 23 }),
+                ],
+                'Channel at Night': [
+                    optionList([{ id: -1, description: 'Start' }, ...Array.from({ length: 24 }, (_, id) => ({ id, description: `${id}:00` }))],
+                        atNightStart.value, value => { atNightStart.value = Number(value) }, 'Night redirect start hour:'),
+                    optionList([{ id: -1, description: 'End' }, ...Array.from({ length: 24 }, (_, id) => ({ id, description: `${id}:00` }))],
+                        atNightEnd.value, value => { atNightEnd.value = Number(value) }, 'Night redirect end hour:'),
+                    optionList([{ id: -1, description: 'No redirect' }, ...knownChannels.value],
+                        atNightChannelNumber.value, value => { atNightChannelNumber.value = Number(value) }, 'Night redirect target:'),
+                ],
+                'Rewind': [
+                    optionList([
+                        { id: MINUTE, description: '1 minute' }, { id: 10 * MINUTE, description: '10 minutes' },
+                        { id: 30 * MINUTE, description: '30 minutes' }, { id: HOUR, description: '1 hour' },
+                        { id: 12 * HOUR, description: '12 hours' }, { id: DAY, description: '1 day' },
+                    ], slideDuration.value, value => { slideDuration.value = Number(value) }, 'Slide amount:'),
+                ],
+            } : {}
+            const groupedActions = new Map([
+                ['Sort TV Shows', 'Sort Release Dates'],
+                ['Remove Duplicates', 'Remove Flex', 'Remove Specials', 'Remove Shows…', 'Remove All'],
+                ['Balance Shows', 'Tweak Weights…'],
+                ['Add Flex…', 'Add Redirect…'],
+                ['Random Shuffle', 'Cyclic Shuffle'],
+                ['Save Episode Positions', 'Recover Episode Positions'],
+                ['Rewind', 'Forward'],
+                ['Time Slots…', 'Random Slots…'],
+                ['Re-evaluate Time Slots', 'Re-evaluate Random Slots'],
+            ].flatMap(titles => titles.map(title => [title, titles[0]])))
+            const toolGroups = []
+            for (const button of visibleButtons) {
+                const key = groupedActions.get(button[0]) || button[0]
+                const previous = toolGroups[toolGroups.length - 1]
+                if (previous && previous.key === key) previous.buttons.push(button)
+                else toolGroups.push({ key, buttons: [button] })
+            }
             const panes = [
                 h('div', {
                     class: 'programming-panes',
@@ -1269,37 +1332,12 @@ module.exports = {
                     h('div', { style: { height: `${programWindow.offsetBottom}px` }, 'aria-hidden': 'true' }),
                 ]),
                 showTools.value ? h('div', { class: 'tools-pane', key: 'program-tools' }, [
-                    advancedTools.value ? h('div', { class: 'col-12' }, [
-                        input('Episodes per show block:', blockCount.value, value => { blockCount.value = Number(value) }, { type: 'number', min: 1, max: 10 }),
-                        check('Randomize block order', randomizeBlockShuffle.value, value => { randomizeBlockShuffle.value = value }),
-                        input('Replicas:', replicaCount.value, value => { replicaCount.value = Number(value) }, { type: 'number', min: 2, max: maxReplicas() }),
-                        input('Shuffled replicas:', randomReplicaCount.value, value => { randomReplicaCount.value = Number(value) }, { type: 'number', min: 2, max: maxReplicas() }),
-                        optionList(PAD_TIME_OPTIONS.map(option => ({ id: option.key, description: option.description })),
-                            paddingMode.value, value => { paddingMode.value = value }, 'Padding interval:'),
-                        input('Break after (minutes):', breakAfter.value, value => { breakAfter.value = Number(value) }, { type: 'number', min: 1 }),
-                        input('Minimum break (seconds):', minBreakSize.value, value => { minBreakSize.value = Number(value) }, { type: 'number', min: 1 }),
-                        input('Maximum break (seconds):', maxBreakSize.value, value => { maxBreakSize.value = Number(value) }, { type: 'number', min: 1 }),
-                        input('Rerun start hour:', rerunStart.value, value => { rerunStart.value = Number(value) }, { type: 'number', min: 0, max: 23 }),
-                        input('Rerun block size (hours):', rerunBlockSize.value, value => { rerunBlockSize.value = Number(value) }, { type: 'number', min: 4, max: 12 }),
-                        input('Rerun repeats:', rerunRepeats.value, value => { rerunRepeats.value = Number(value) }, { type: 'number', min: 2 }),
-                        input('Restrict start hour:', nightStart.value, value => { nightStart.value = Number(value) }, { type: 'number', min: 0, max: 23 }),
-                        input('Restrict end hour:', nightEnd.value, value => { nightEnd.value = Number(value) }, { type: 'number', min: 0, max: 23 }),
-                        optionList([{ id: -1, description: 'Start' }, ...Array.from({ length: 24 }, (_, id) => ({ id, description: `${id}:00` }))],
-                            atNightStart.value, value => { atNightStart.value = Number(value) }, 'Night redirect start hour:'),
-                        optionList([{ id: -1, description: 'End' }, ...Array.from({ length: 24 }, (_, id) => ({ id, description: `${id}:00` }))],
-                            atNightEnd.value, value => { atNightEnd.value = Number(value) }, 'Night redirect end hour:'),
-                        optionList([{ id: -1, description: 'No redirect' }, ...knownChannels.value],
-                            atNightChannelNumber.value, value => { atNightChannelNumber.value = Number(value) }, 'Night redirect target:'),
-                        optionList([
-                            { id: MINUTE, description: '1 minute' }, { id: 10 * MINUTE, description: '10 minutes' },
-                            { id: 30 * MINUTE, description: '30 minutes' }, { id: HOUR, description: '1 hour' },
-                            { id: 12 * HOUR, description: '12 hours' }, { id: DAY, description: '1 day' },
-                        ], slideDuration.value, value => { slideDuration.value = Number(value) }, 'Slide amount:'),
-                    ]) : null,
-                    ...visibleButtons.map(([title, action]) =>
-                        h('div', { class: 'channel-tool', key: title }, [
+                    ...toolGroups.map(group =>
+                        h('div', { class: 'channel-tool', key: group.key }, [
+                            toolOptions[group.key] ? h('div', { class: 'channel-tool-options' }, toolOptions[group.key]) : null,
+                            ...group.buttons.flatMap(([title, action]) => [
                             h('button', {
-                            class: 'btn btn-sm btn-warning m-1',
+                            class: 'btn btn-sm btn-warning',
                             type: 'button',
                             disabled: (title === 'Pad Times' &&
                                 PAD_TIME_OPTIONS.find(option => option.key === paddingMode.value).id === -1) ||
@@ -1311,6 +1349,7 @@ module.exports = {
                             }, title),
                             title !== 'Recover Episode Positions' && title !== 'Forward'
                                 ? h(ToolHelp, { tool: title, visible: showHelp.value }) : null,
+                            ]),
                         ])),
                 ]) : null,
             ]
