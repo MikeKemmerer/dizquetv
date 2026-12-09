@@ -1,13 +1,31 @@
-# The workflow
+# Fork validation and beta releases
 
-    edge                main
-      ^ \                 ^
-      |  \------2--\      |
-      1             \     3
-      |              \    |
-    development <-4--   patch
+`pr-validation.yml` runs six required checks for pull requests and pushes to
+`main`. Its manual all-platform packaging option also builds and inspects
+Linux, macOS and Windows archives; only Linux execution is covered.
 
-1. Releasing a new 'edge' version.
-2. Moving an 'edge' version to stable.
-3. Releasing a stable version
-4. Aligning bug fixes with the new features.
+`beta-release.yml` is manual-only and restricted to `main` in this fork.
+The requested `vMAJOR.MINOR.PATCH-beta.N` tag must match both the npm version
+and application version. It reruns all six validation jobs and all-platform
+packaging before a separate job can publish anything.
+
+The publishing job creates only an explicitly versioned CPU linux/amd64 image
+at `ghcr.io/mikekemmerer/dizquetv`, portable application archives, a loadable
+container archive, and a GitHub prerelease with SHA-256 checksums. No `latest`,
+`edge` or development tags are published. The bundled container archive is
+also available if the new GHCR package initially requires authentication.
+Use the image digest or release checksums when deploying.
+
+The inherited upstream automatic DockerHub and legacy executable publishing
+workflows have been removed. No upstream registry credentials are required.
+`GITHUB_TOKEN` has write access only in the publishing job.
+
+For a parallel beta deployment, use a separate copied data directory and an
+unused port, disable HDHR discovery and automatic Plex DVR/guide updates in
+that copy before starting it, and do not replace the production container.
+Never attach both versions to the same writable data directory. Backups and
+channel inventories are private and must not be uploaded as release assets.
+
+Native Windows/macOS execution, NVIDIA/GPU acceleration and full live Plex
+compatibility are not established by these checks. A prerelease is not an
+automatic production promotion.

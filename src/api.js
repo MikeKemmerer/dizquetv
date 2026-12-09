@@ -11,6 +11,9 @@ const Plex = require("./plex.js");
 const timeSlotsService = require('./services/time-slots-service');
 const randomSlotsService = require('./services/random-slots-service');
 const throttle = require('./services/throttle');
+const safeUploadName = require('./services/safe-upload-name');
+const parseImageUpload = require('./services/parse-image-upload');
+const rateLimit = require('express-rate-limit');
 
 function safeString(object) {
   let o = object;
@@ -28,6 +31,11 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
     let m3uService = _m3uService;
     const router = express.Router()
     const plexServerDB = new PlexServerDB(channelService, fillerDB, customShowDB, db);
+    const uploadRateLimit = rateLimit({
+        windowMs: 60 * 1000,
+        max: 30,
+        message: 'Too many image uploads; please try again later.'
+    });
 
     router.get('/api/version', async (req, res) => {
       try {
@@ -332,15 +340,17 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
         await channelService.saveChannel( req.body.number, req.body );
         res.send( { number: req.body.number} )
       } catch(err) {
+        if (err && err.code === 'INVALID_CHANNEL_NUMBER') return res.status(400).send('Invalid channel number');
         console.error(err);
         res.status(500).send("error");
       }
     })
     router.put('/api/channel', async (req, res) => {
       try {
-        await channelService.saveChannel( req.body.number, req.body );
+        await channelService.saveChannel( req.body.number, req.body, { allowRenumber: true } );
         res.send( { number: req.body.number} )
       } catch(err) {
+        if (err && err.code === 'INVALID_CHANNEL_NUMBER') return res.status(400).send('Invalid channel number');
         console.error(err);
         res.status(500).send("error");
       }
@@ -351,35 +361,47 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
         await channelService.deleteChannel(req.body.number);
         res.send( { number: req.body.number} )
       } catch(err) {
+        if (err && err.code === 'INVALID_CHANNEL_NUMBER') return res.status(400).send('Invalid channel number');
         console.error(err);
        res.status(500).send("error");
       }
     })
 
-    router.post('/api/upload/image', async (req, res) => {
+    router.post('/api/upload/image', uploadRateLimit, parseImageUpload, async (req, res) => {
       try {
-        if(!req.files) {
-            res.send({
+        if(!req.files || !req.files.image || Array.isArray(req.files.image)) {
+            return res.status(400).send({
                 status: false,
-                message: 'No file uploaded'
-            });
-        } else {
-            const logo = req.files.image;
-            logo.mv(path.join(process.env.DATABASE, '/images/uploads/', logo.name));
-            
-            res.send({
-                status: true,
-                message: 'File is uploaded',
-                data: {
-                    name: logo.name,
-                    mimetype: logo.mimetype,
-                    size: logo.size,
-                    fileUrl: `${req.protocol}://${req.get('host')}/images/uploads/${logo.name}`
-                }
+                message: 'A single image file is required'
             });
         }
+
+        const logo = req.files.image;
+        const name = safeUploadName(logo.name);
+        if (name === null) {
+            return res.status(400).send({
+                status: false,
+                message: 'Invalid file name'
+            });
+        }
+
+        const uploadDirectory = path.resolve(process.env.DATABASE, 'images', 'uploads');
+        await logo.mv(path.join(uploadDirectory, name));
+
+        res.send({
+            status: true,
+            message: 'File is uploaded',
+            data: {
+                name,
+                mimetype: logo.mimetype,
+                size: logo.size,
+                fileUrl: `${req.protocol}://${req.get('host')}/images/uploads/${encodeURIComponent(name)}`
+            }
+        });
       } catch (err) {
-          res.status(500).send(err);
+          res.status(500).send('error');
+      } finally {
+          if (req.imageUploadCleanup) await req.imageUploadCleanup();
       }
     })
 
@@ -1048,5 +1070,3 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
 
     return router
 }
-
-

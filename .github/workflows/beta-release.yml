@@ -1,0 +1,110 @@
+name: Beta release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Existing application version with v prefix, such as v2.0.0-beta.1
+        required: true
+        type: string
+        default: v2.0.0-beta.1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beta-release
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: github.repository == 'MikeKemmerer/dizquetv' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Validate beta version and unused tag
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const version = process.env.VERSION;
+          assert.match(version, /^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[1-9][0-9]*$/);
+          assert.equal(require('./package.json').version, version.slice(1));
+          assert.equal(require('./src/constants').VERSION_NAME, version.slice(1));
+          NODE
+          tags=$(git ls-remote --tags origin "refs/tags/$VERSION" "refs/tags/$VERSION^{}")
+          test -z "$tags" || { echo "Refusing to overwrite an existing version"; exit 1; }
+
+  validate:
+    needs: preflight
+    uses: ./.github/workflows/pr-validation.yml
+    with:
+      all-platform-packaging: true
+    permissions:
+      contents: read
+
+  publish:
+    needs: [preflight, validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ inputs.version }}
+      IMAGE: ghcr.io/mikekemmerer/dizquetv
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Build portable archives
+        run: sh make_dist.sh all
+      - name: Build versioned CPU image
+        run: |
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --tag "$IMAGE:$VERSION" .
+          docker save "$IMAGE:$VERSION" | gzip > "dist/dizquetv-$VERSION-linux-amd64-image.tar.gz"
+          (cd dist && sha256sum "dizquetv-$VERSION-linux-amd64-image.tar.gz" > "dizquetv-$VERSION-linux-amd64-image.tar.gz.sha256")
+      - name: Publish versioned image to fork registry
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$VERSION"
+          docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$VERSION" > dist/container-image-digest.txt
+          docker logout ghcr.io
+      - name: Create GitHub prerelease
+        run: |
+          {
+            printf '# %s\n\n' "$VERSION"
+            printf 'Personal dizqueTV fork beta; use a separate configuration copy and parallel port.\n\n'
+            printf 'Commit: `%s`\n\n' "$GITHUB_SHA"
+            printf 'Container: `%s:%s`\n\n' "$IMAGE" "$VERSION"
+            printf 'Registry digest: `%s`\n\n' "$(cat dist/container-image-digest.txt)"
+            printf 'All six validation checks and all-platform archive checks passed before publication. Native Windows/macOS execution and NVIDIA/GPU acceleration remain unverified. This does not establish full live Plex compatibility.\n\n'
+            printf 'Portable archives contain Node, not FFmpeg. The linux/amd64 container archive includes FFmpeg and can be installed with `gzip -dc IMAGE.tar.gz | docker load` after checking its SHA-256 file.\n\n'
+            printf 'Disable tuner discovery and automatic Plex updates in the copied beta configuration before first start. Never share a writable production data directory. No `latest` tag was published.\n'
+          } > "$RUNNER_TEMP/beta-release-notes.md"
+          gh release create "$VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$VERSION" \
+            --prerelease --latest=false \
+            --notes-file "$RUNNER_TEMP/beta-release-notes.md" \
+            dist/dizquetv-*.tar.gz dist/dizquetv-*.zip dist/*.sha256 dist/container-image-digest.txt

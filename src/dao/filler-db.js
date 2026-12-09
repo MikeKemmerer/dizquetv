@@ -1,5 +1,5 @@
 const path = require('path');
-const { v4: uuidv4 } = require('uuid');
+const uuidv4 = require('../services/uuid');
 let fs = require('fs');
  
 class FillerDB {
@@ -104,7 +104,7 @@ class FillerDB {
             let channels = await this.getFillerChannels(id);
             await Promise.all( channels.map( async(channel) => {
                 console.log(`Updating channel ${channel.number} , remove filler: ${id}`);
-                let json = await channelService.getChannel(channel.number);
+                let json = await this.channelService.getChannel(channel.number);
                 json.fillerCollections = json.fillerCollections.filter( (col) => {
                     return col.id != id;
                 } );

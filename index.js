@@ -5,10 +5,10 @@ const unzip = require('unzipper')
 const path = require('path')
 const express = require('express')
 const bodyParser = require('body-parser')
-const fileUpload = require('express-fileupload');
 const i18next = require('i18next');
 const i18nextMiddleware = require('i18next-http-middleware/cjs');
-const i18nextBackend = require('i18next-fs-backend/cjs');
+const configureServerI18n = require('./src/services/configure-server-i18n');
+const uploadedImageStatic = require('./src/services/uploaded-image-static');
 
 const api = require('./src/api')
 const dbMigration = require('./src/database-migration');
@@ -130,20 +130,7 @@ activeChannelService = new ActiveChannelService(onDemandService, channelService)
 
 eventService = new EventService();
 
-i18next
-    .use(i18nextBackend)
-    .use(i18nextMiddleware.LanguageDetector)
-    .init({
-        // debug: true,
-        initImmediate: false,
-        backend: {
-            loadPath: path.join(__dirname, '/locales/server/{{lng}}.json'),
-            addPath: path.join(__dirname, '/locales/server/{{lng}}.json')
-        },
-        lng: 'en',
-        fallbackLng: 'en',
-        preload: ['en'],
-    });
+configureServerI18n(i18next);
 
 
 const guideService = new TVGuideService(xmltv, db, cacheImageService, null, i18next);
@@ -257,9 +244,6 @@ app.use(
     i18nextMiddleware.handle(i18next, {})
 );
 
-app.use(fileUpload({
-    createParentPath: true
-}));
 app.use(bodyParser.json({limit: '50mb'}))
 
 app.get('/version.js', (req, res) => {
@@ -279,11 +263,11 @@ app.get('/version.js', (req, res) => {
     ` );
     res.end();
 });
-app.use('/images', express.static(path.join(process.env.DATABASE, 'images')))
+app.use('/images', uploadedImageStatic(path.join(process.env.DATABASE, 'images')))
 app.use(express.static(path.join(__dirname, 'web','public')))
-app.use('/images', express.static(path.join(process.env.DATABASE, 'images')))
+app.use('/images', uploadedImageStatic(path.join(process.env.DATABASE, 'images')))
 app.use('/cache/images', cacheImageService.routerInterceptor())
-app.use('/cache/images', express.static(path.join(process.env.DATABASE, 'cache','images')))
+app.use('/cache/images', uploadedImageStatic.cached(path.join(process.env.DATABASE, 'cache','images')))
 app.use('/favicon.svg', express.static(
     path.join(__dirname, 'resources','favicon.svg')
 ) );
@@ -297,11 +281,17 @@ app.use('/' + bootstrap, express.static(path.join(process.env.DATABASE, bootstra
 
 app.use(video.router( channelService, fillerDB, db, programmingService, activeChannelService, programPlayTimeDB  ))
 app.use(hdhr.router)
+let hdhrStart = null
+let shuttingDown = false
 app.listen(process.env.PORT, () => {
     console.log(`HTTP server running on port: http://*:${process.env.PORT}`)
     let hdhrSettings = db['hdhr-settings'].find()[0]
-    if (hdhrSettings.autoDiscovery === true)
-        hdhr.ssdp.start()
+    if (hdhrSettings.autoDiscovery === true && !shuttingDown) {
+        hdhrStart = Promise.resolve().then(() => hdhr.ssdp.start()).then(() => true, (err) => {
+            console.error("Unable to start HDHR discovery", err)
+            return false
+        })
+    }
 })
 
 function initDB(db, channelDB) {
@@ -416,4 +406,9 @@ onShutdown("active-channels", [], async() => {
 
 onShutdown("video", [], async() => {
     await video.shutdown();
+} );
+onShutdown("hdhr", [], async() => {
+    shuttingDown = true
+    if (hdhrStart && await hdhrStart)
+        await hdhr.ssdp.stop()
 } );

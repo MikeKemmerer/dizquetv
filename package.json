@@ -1,64 +1,71 @@
 {
   "name": "dizquetv",
-  "version": "1.0.0",
+  "version": "2.0.0-beta.1",
   "description": "Create LiveTV channels from your Plex media",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node tests/docker-image-archive.js && node tests/regression.js && node tests/api-clients.js && node tests/version-vue.js && node tests/vue-player-library.js && node tests/vue-guide.js && node tests/vue-schedules.js && node tests/vue-collections.js && node tests/vue-channel.js && node tests/vue-channel-ondemand.js && node tests/vue-channel-children.js && node tests/vue-channel-help.js && node tests/vue-channels.js && node tests/vue-plex-library.js && node tests/vue-notifications.js && node tests/vue-shell.js && node tests/vue-entrypoint.js && node tests/vue-migration-data-tools.js && node tests/vue-migration-programming.js && node tests/hdhr-discovery.js && node tests/i18next-compatibility.js && node web/vue/settings/components.test.js",
     "start": "node index.js",
-    "build": "browserify ./web/app.js -o ./web/public/bundle.js",
-    "dev-client": "watchify ./web/app.js -o ./web/public/bundle.js",
+    "build": "esbuild ./web/app.js --bundle --platform=browser --conditions=browser --main-fields=browser,main --alias:vue=vue/dist/vue.esm-bundler.js --define:__VUE_OPTIONS_API__=true --define:__VUE_PROD_DEVTOOLS__=false --define:__VUE_PROD_HYDRATION_MISMATCH_DETAILS__=false --outfile=./web/public/bundle.js",
+    "dev-client": "esbuild ./web/app.js --bundle --platform=browser --conditions=browser --main-fields=browser,main --alias:vue=vue/dist/vue.esm-bundler.js --define:__VUE_OPTIONS_API__=true --define:__VUE_PROD_DEVTOOLS__=false --define:__VUE_PROD_HYDRATION_MISMATCH_DETAILS__=false --outfile=./web/public/bundle.js --watch=forever",
     "dev-server": "nodemon index.js --ignore ./web/ --ignore ./db/ --ignore ./xmltv.xml",
     "compile": "babel index.js -d dist && babel src -d dist/src",
     "package": "sh ./make_dist.sh",
-    "clean": "del-cli --force ./bin ./dist ./.dizquetv ./web/public/bundle.js"
+    "clean": "del-cli --force ./bin ./dist ./.dizquetv ./web/public/bundle.js",
+    "test:browser": "node tests/browser-behavior.js",
+    "test:migration": "node --test tests/migration-155-roundtrip.js && npm run test:scale",
+    "test:scale": "node tests/vue-schedule-large-preservation.js",
+    "test:container": "node tests/docker-playback.js",
+    "test:package": "node tests/packaging.js",
+    "test:package:all": "PACKAGING_TEST_ALL=1 node tests/packaging.js",
+    "test:dependencies": "npm audit --audit-level=info"
   },
   "author": "vexorian",
   "license": "Zlib",
   "dependencies": {
-    "angular": "^1.8.0",
-    "angular-router-browserify": "0.0.2",
-    "angular-sanitize": "^1.8.2",
-    "angular-vs-repeat": "2.0.13",
-    "axios": "^0.21.1",
-    "body-parser": "^1.19.0",
+    "axios": "^1.22.0",
+    "body-parser": "1.20.9",
+    "busboy": "1.6.0",
     "diskdb": "0.1.17",
-    "express": "^4.17.1",
-    "express-fileupload": "^1.2.1",
-    "i18next": "^20.3.2",
-    "i18next-fs-backend": "^1.1.1",
-    "i18next-http-backend": "^1.2.6",
+    "express": "4.22.3",
+    "express-rate-limit": "6.7.0",
+    "i18next": "26.3.4",
+    "i18next-http-backend": "^4.1.2",
     "i18next-http-middleware": "^3.1.4",
-    "JSONStream": "1.0.5",
+    "JSONStream": "1.3.5",
     "merge": "2.1.1",
-    "ng-i18next": "^1.0.7",
-    "node-graceful-shutdown": "1.1.0",
-    "node-ssdp": "^4.0.0",
+    "node-graceful-shutdown": "1.1.6",
+    "node-ssdp": "6.0.0",
     "quickselect": "2.0.0",
     "random-js": "2.1.0",
-    "request": "^2.88.2",
-    "uuid": "9.0.1",
-    "unzipper": "0.10.14",
+    "unzipper": "^0.12.5",
+    "vue": "3.5.47",
     "xml-writer": "^1.7.0"
   },
   "bin": "dist/index.js",
   "devDependencies": {
-    "@babel/cli": "^7.8.4",
-    "@babel/core": "^7.9.0",
-    "@babel/plugin-proposal-class-properties": "^7.8.3",
-    "@babel/preset-env": "^7.9.5",
-    "@commitlint/cli": "^12.1.4",
-    "@commitlint/config-conventional": "^12.1.4",
-    "browserify": "^16.5.1",
-    "copyfiles": "^2.2.0",
-    "del-cli": "^3.0.0",
-    "nexe": "^3.3.7",
-    "nodemon": "^2.0.3",
-    "watchify": "^3.11.1"
+    "@babel/cli": "8.1.5",
+    "@babel/core": "8.1.5",
+    "@babel/plugin-transform-class-properties": "8.1.5",
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0",
+    "del-cli": "8.0.1",
+    "esbuild": "0.28.2",
+    "nodemon": "3.1.14",
+    "playwright": "1.65.2"
+  },
+  "overrides": {
+    "merge": "2.1.1",
+    "nodemon": {
+      "minimatch": "11.0.12"
+    }
   },
   "babel": {
     "plugins": [
-      "@babel/plugin-proposal-class-properties"
+      "@babel/plugin-transform-class-properties"
     ]
+  },
+  "engines": {
+    "node": "^22.18.0 || >=24.11.0"
   }
 }

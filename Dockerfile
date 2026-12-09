@@ -1,14 +1,26 @@
-FROM node:12.18-alpine3.12
-WORKDIR /home/node/app
-COPY package.json ./
-RUN npm install && npm install -g browserify nexe@3.3.7
-COPY --from=vexorian/dizquetv:nexecache /var/nexe/linux-x64-12.16.2 /var/nexe/
-COPY . .
-RUN npm run build && LINUXBUILD=dizquetv sh make_dist.sh linuxonly
+FROM node:24.23.0-bookworm-slim AS node-runtime
 
-FROM jrottenberg/ffmpeg:4.3-ubuntu1804
+FROM node:24.23.0-bookworm-slim AS build
+WORKDIR /home/node/app
+COPY package*.json ./
+RUN npm ci --no-audit --no-fund
+COPY index.js LICENSE ./
+COPY locales ./locales
+COPY resources ./resources
+COPY src ./src
+COPY web ./web
+RUN npm run build && npm prune --omit=dev --no-audit --no-fund
+
+FROM jrottenberg/ffmpeg:9.0.2-ubuntu2404
 EXPOSE 8000
 WORKDIR /home/node/app
-ENTRYPOINT [ "./dizquetv" ]
-COPY --from=0 /home/node/app/dist/dizquetv /home/node/app/
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=build /home/node/app/node_modules ./node_modules
+COPY --from=build /home/node/app/index.js ./index.js
+COPY --from=build /home/node/app/src ./src
+COPY --from=build /home/node/app/resources ./resources
+COPY --from=build /home/node/app/locales ./locales
+COPY --from=build /home/node/app/web/public ./web/public
+COPY --from=build /home/node/app/LICENSE ./LICENSE
+ENTRYPOINT [ "/usr/local/bin/node", "index.js" ]
 RUN ln -s /usr/local/bin/ffmpeg /usr/bin/ffmpeg

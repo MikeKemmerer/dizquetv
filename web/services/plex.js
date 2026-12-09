@@ -1,6 +1,7 @@
 const Plex = require('../../src/plex');
 
-module.exports = function ($http, $window, $interval) {
+// request returns a promise for an HTTP response; timers and window are injected.
+function createClient({ request: $http, browserWindow: $window, startInterval, cancelInterval }) {
     let exported = {
         login: async () => {
             const headers = {
@@ -23,8 +24,8 @@ module.exports = function ($http, $window, $interval) {
                     }
 
                     const plexWindowPosition = {
-                        width: window.innerWidth / 2 + plexWindowSizes.width,
-                        height: window.innerHeight / 2 - plexWindowSizes.height
+                        width: $window.innerWidth / 2 + plexWindowSizes.width,
+                        height: $window.innerHeight / 2 - plexWindowSizes.height
                     }
 
                     const authModal = $window.open(
@@ -34,7 +35,7 @@ module.exports = function ($http, $window, $interval) {
                     );
                     let limit = 120000 // 2 minute time out limit
                     let poll = 2000 // check every 2 seconds for token
-                    let interval = $interval(() => {
+                    let interval = startInterval(() => {
                         $http({
                             method: 'GET',
                             url: `https://plex.tv/api/v2/pins/${res.data.id}`,
@@ -42,14 +43,14 @@ module.exports = function ($http, $window, $interval) {
                         }).then(async (r2) => {
                             limit -= poll
                             if (limit <= 0) {
-                                $interval.cancel(interval)
+                                cancelInterval(interval)
                                 if(authModal) {
                                     authModal.close();
                                 }
                                 reject('Timed Out. Failed to sign in a timely manner (2 mins)')
                             }
                             if (r2.data.authToken !== null) {
-                                $interval.cancel(interval)
+                                cancelInterval(interval)
                                 if(authModal) {
                                     authModal.close();
                                 }
@@ -82,7 +83,7 @@ module.exports = function ($http, $window, $interval) {
                                 });
                             }
                         }, (err) => {
-                            $interval.cancel(interval)
+                            cancelInterval(interval)
                             if(authModal) {
                                 authModal.close();
                             }
@@ -317,6 +318,8 @@ module.exports = function ($http, $window, $interval) {
     }
     return exported;
 }
+
+module.exports = { createClient };
 
 function msToTime(duration) {
     var milliseconds = parseInt((duration % 1000) / 100),

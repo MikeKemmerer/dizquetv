@@ -48,7 +48,7 @@ const STEPS = [
     [    804,    805, (db) => addFFMpegLock(db) ],
 ]
 
-const { v4: uuidv4 } = require('uuid');
+const uuidv4 = require('./services/uuid');
 
 function createDeviceId(db) {
     let deviceId = db['client-id'].find();
