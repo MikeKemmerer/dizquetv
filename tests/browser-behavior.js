@@ -360,9 +360,9 @@ async function run() {
             `Tools do not follow the ${position} preference: ${JSON.stringify(layout)}`)
         }
 
-        for (const position of ['right', 'left']) {
-            if (position === 'left') {
-                await toolsEditor.getByRole('button', { name: 'Tools: right', exact: true }).click()
+        for (const position of ['right', 'left', 'right', 'left']) {
+            if (!await toolsEditor.getByRole('button', { name: `Tools: ${position}`, exact: true }).count()) {
+                await toolsEditor.getByRole('button', { name: /^Tools: / }).click()
             }
             await assertToolPlacement(position)
             await toolsEditor.getByRole('button', { name: 'More Tools', exact: true }).click()
