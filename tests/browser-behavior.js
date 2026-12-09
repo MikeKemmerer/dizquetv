@@ -305,6 +305,115 @@ async function run() {
         ])
         assert((await heights()).every(height => Math.abs(height - 64) < 1))
 
+        const originalPrograms = channels.get(7).programs
+        channels.get(7).programs = Array.from({ length: 1000 }, (_, index) => ({
+            ...structuredClone(originalPrograms[0]), title: `Synthetic Film ${index}`
+        }))
+        const savedToolChannel = structuredClone(channels.get(7))
+        const toolPreferences = await page.evaluate(() => {
+            const keys = ['channel-tools', 'channel-tools-position', 'channel-programming-advanced-tools']
+            const before = Object.fromEntries(keys.map(key => [key, localStorage.getItem(key)]))
+            localStorage.setItem('channel-tools', 'on')
+            localStorage.setItem('channel-tools-position', 'right')
+            localStorage.setItem('channel-programming-advanced-tools', 'hide')
+            return before
+        })
+        await page.setViewportSize({ width: 1280, height: 900 })
+        await page.goto(`${origin}/#!/channels`)
+        await page.getByRole('button', { name: 'Synthetic Edited', exact: true }).click()
+        const toolsEditor = page.locator('.channel-editor-dialog')
+        await toolsEditor.getByRole('button', { name: 'Programming', exact: true }).click()
+        await toolsEditor.getByText('Total: 1000', { exact: true }).waitFor()
+        const programViewport = toolsEditor.locator('.programming-panes')
+        const viewportNode = await programViewport.elementHandle()
+        await programViewport.evaluate(element => {
+            element.scrollTop = 240
+            element.dispatchEvent(new Event('scroll'))
+        })
+
+        async function assertToolPlacement(position, stacked = false) {
+            const layout = await toolsEditor.evaluate(element => {
+                const list = element.querySelector('.programming-panes')
+                const tools = element.querySelector('.tools-pane')
+                const box = item => {
+                    const rect = item.getBoundingClientRect()
+                    return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }
+                }
+                return {
+                    list: box(list), tools: box(tools),
+                    toolsFirst: tools.parentElement.firstElementChild === tools,
+                    toolsFit: tools.scrollWidth <= tools.clientWidth + 1,
+                    dialogFits: element.scrollWidth <= element.clientWidth + 1,
+                    content: box(element.querySelector('.modal-content')),
+                    footer: box(element.querySelector('.modal-footer')), width: innerWidth, height: innerHeight
+                }
+            })
+            assert(layout.toolsFit && layout.dialogFits &&
+                layout.tools.left >= 0 && layout.tools.right <= layout.width &&
+                layout.content.top >= 0 && layout.content.bottom <= layout.height &&
+                layout.footer.top >= 0 && layout.footer.bottom <= layout.height,
+            `Programming tools overflow the editor: ${JSON.stringify(layout)}`)
+            assert.equal(layout.toolsFirst, position === 'left', 'Tool keyboard order differs from placement')
+            assert(stacked
+                ? (position === 'left' ? layout.tools.bottom <= layout.list.top : layout.list.bottom <= layout.tools.top)
+                : (position === 'left' ? layout.tools.right <= layout.list.left : layout.list.right <= layout.tools.left),
+            `Tools do not follow the ${position} preference: ${JSON.stringify(layout)}`)
+        }
+
+        for (const position of ['right', 'left']) {
+            if (position === 'left') {
+                await toolsEditor.getByRole('button', { name: 'Tools: right', exact: true }).click()
+            }
+            await assertToolPlacement(position)
+            await toolsEditor.getByRole('button', { name: 'More Tools', exact: true }).click()
+            await assertToolPlacement(position)
+            const lastTool = toolsEditor.getByRole('button', { name: 'Re-evaluate Random Slots', exact: true })
+            await lastTool.scrollIntoViewIfNeeded()
+            assert(await toolsEditor.locator('.tools-pane').evaluate(element => element.scrollTop > 0),
+                'Expanded tools are not independently scrollable')
+            await toolsEditor.getByRole('button', { name: 'Less Tools', exact: true }).click()
+            assert.equal(await viewportNode.evaluate(element =>
+                element === document.querySelector('.programming-panes') && element.scrollTop === 240), true,
+            'Switching tool position or expansion reset the virtualized program list')
+        }
+        await toolsEditor.getByRole('button', { name: 'More Tools', exact: true }).click()
+        await toolsEditor.getByRole('button', { name: 'Cancel', exact: true }).click()
+        await page.goto(`${origin}/#!/guide`)
+        await page.goto(`${origin}/#!/channels`)
+        await page.getByRole('button', { name: 'Synthetic Edited', exact: true }).click()
+        await toolsEditor.getByRole('button', { name: 'Programming', exact: true }).click()
+        await toolsEditor.getByRole('button', { name: 'Tools: left', exact: true }).waitFor()
+        await toolsEditor.getByRole('button', { name: 'Less Tools', exact: true }).waitFor()
+        for (const viewport of [
+            { width: 1280, height: 600 }, { width: 390, height: 844 }, { width: 320, height: 720 }
+        ]) {
+            await page.setViewportSize(viewport)
+            for (const position of ['left', 'right']) {
+                if (!await toolsEditor.getByRole('button', { name: `Tools: ${position}`, exact: true }).count()) {
+                    await toolsEditor.getByRole('button', { name: /^Tools: / }).click()
+                }
+                await assertToolPlacement(position, viewport.width < 768)
+                const lastTool = toolsEditor.getByRole('button', { name: 'Re-evaluate Random Slots', exact: true })
+                await lastTool.scrollIntoViewIfNeeded()
+                assert.equal(await lastTool.evaluate(element => {
+                    const button = element.getBoundingClientRect()
+                    const body = element.closest('.modal-body').getBoundingClientRect()
+                    return button.top >= body.top && button.bottom <= body.bottom
+                }), true, 'Expanded tools cannot be reached inside the visible editor')
+            }
+        }
+        await toolsEditor.getByRole('button', { name: 'Cancel', exact: true }).click()
+        assert.deepEqual(channels.get(7), savedToolChannel, 'Tool layout changes modified saved programming')
+        assert.equal(writes.length, 2, 'Tool layout changes wrote channel data')
+        channels.get(7).programs = originalPrograms
+        await page.evaluate(before => {
+            for (const [key, value] of Object.entries(before)) {
+                if (value === null) localStorage.removeItem(key)
+                else localStorage.setItem(key, value)
+            }
+        }, toolPreferences)
+        await page.goto(`${origin}/#!/guide`)
+
         await page.goto(`${origin}/#!/channels`)
         await page.getByRole('button', { name: 'Synthetic Edited', exact: true }).click()
         const phoneEditor = page.locator('.channel-editor-dialog')
