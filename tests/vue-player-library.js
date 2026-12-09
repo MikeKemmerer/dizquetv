@@ -1,6 +1,6 @@
 const assert = require('assert')
-const Module = require('module')
 const vue = require('vue')
+const routes = require('../web/vue/routes')
 
 function node(type, text = '') {
     return { type, text, children: [], parent: null, props: {} }
@@ -34,16 +34,10 @@ const renderer = vue.createRenderer({
     patchProp: (item, key, oldValue, value) => { item.props[key] = value }
 })
 
-const originalLoad = Module._load
-let routes
-try {
-    Module._load = function (request, parent, isMain) {
-        if (request === 'vue') return { ...vue, createApp: renderer.createApp }
-        return originalLoad.call(this, request, parent, isMain)
-    }
-    routes = require('../web/vue/routes')
-} finally {
-    Module._load = originalLoad
+function mount(component, dizquetv, root) {
+    const app = renderer.createApp(component, { dizquetv })
+    app.mount(root)
+    return () => app.unmount()
 }
 
 function findAll(item, predicate, result = []) {
@@ -76,13 +70,7 @@ async function run() {
         }
     }
     const root = node('root')
-    let destroy
-    routes.playerDirective(dizquetv).link({
-        $on(event, callback) {
-            assert.strictEqual(event, '$destroy')
-            destroy = callback
-        }
-    }, [root])
+    const destroy = mount(routes.Player, dizquetv, root)
 
     assert(find(root, (item) => item.props.class === 'loader'))
     await settle()
@@ -115,8 +103,7 @@ async function run() {
     ]) {
         global.window.location.href = href
         const deepRoot = node('root')
-        let destroyDeep
-        routes.playerDirective(dizquetv).link({ $on: (_, callback) => { destroyDeep = callback } }, [deepRoot])
+        const destroyDeep = mount(routes.Player, dizquetv, deepRoot)
         await settle()
         find(deepRoot, item => item.type === 'select' && item.props.id === 'channel')
             .props.onChange({ target: { value: '12' } })
@@ -137,13 +124,7 @@ async function run() {
     }
 
     const libraryRoot = node('root')
-    let destroyLibrary
-    routes.libraryDirective(dizquetv).link({
-        $on(event, callback) {
-            assert.strictEqual(event, '$destroy')
-            destroyLibrary = callback
-        }
-    }, [libraryRoot])
+    const destroyLibrary = mount(routes.Library, dizquetv, libraryRoot)
     assert(find(libraryRoot, (item) => item.type === 'a' && item.props.href === '#!/filler'))
     assert(find(libraryRoot, (item) => item.type === 'a' && item.props.href === '#!/custom-shows'))
     assert(textContent(libraryRoot).includes('Filler lists are collections of videos'))
@@ -152,13 +133,14 @@ async function run() {
     assert.deepStrictEqual(libraryRoot.children, [])
 
     const emptyRoot = node('root')
-    routes.playerDirective({
+    const destroyEmpty = mount(routes.Player, {
         getChannelNumbers: async () => [],
         getChannelDescription: async () => { throw new Error('No channels should be requested') }
-    }).link({ $on: () => {} }, [emptyRoot])
+    }, emptyRoot)
     await settle()
     assert(find(emptyRoot, (item) => item.type === 'input' && item.props.value === 'No channels found.'))
     assert.strictEqual(find(emptyRoot, (item) => item.type === 'a'), null)
+    destroyEmpty()
 
     console.log('Vue player and library checks passed')
 }

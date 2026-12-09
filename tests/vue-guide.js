@@ -1,6 +1,6 @@
 const assert = require('assert')
 const vue = require('vue')
-const Guide = require('../web/vue/guide')
+const { Guide } = require('../web/vue/routes')
 
 function node(type, text = '') {
     return { type, text, children: [], parent: null, props: {} }

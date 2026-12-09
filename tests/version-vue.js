@@ -1,6 +1,7 @@
 const assert = require('assert')
 const Module = require('module')
 const vue = require('vue')
+const Version = require('../web/vue/shell/version')
 
 function node(type, text = '') {
     return { type, text, children: [], parent: null, props: {} }
@@ -55,14 +56,11 @@ function find(item, predicate) {
     return null
 }
 
-async function run() {
+async function checkVersion(mount) {
     let resolveVersion
     const request = new Promise((resolve) => { resolveVersion = resolve })
-    let destroy
     const root = node('root')
-    directive({ getVersion: () => request }).link({
-        $on: (event, callback) => { assert.strictEqual(event, '$destroy'); destroy = callback }
-    }, [root])
+    const destroy = mount({ getVersion: () => request }, root)
 
     const ui = find(root, (item) => item.props.id === 'uiversion')
     assert(ui)
@@ -83,14 +81,26 @@ async function run() {
     assert.deepStrictEqual(root.children, [])
 
     const failureRoot = node('root')
-    let destroyFailure
-    directive({ getVersion: () => Promise.reject(new Error('synthetic failure')) }).link({
-        $on: (event, callback) => { destroyFailure = callback }
-    }, [failureRoot])
+    const destroyFailure = mount({ getVersion: () => Promise.reject(new Error('synthetic failure')) }, failureRoot)
     await vue.nextTick()
     assert(find(failureRoot, (item) => item.props.class === 'loader'))
     destroyFailure()
-    console.log('Vue version checks passed')
+}
+
+async function run() {
+    await checkVersion((dizquetv, root) => {
+        let destroy
+        directive(dizquetv).link({
+            $on: (event, callback) => { assert.strictEqual(event, '$destroy'); destroy = callback }
+        }, [root])
+        return destroy
+    })
+    await checkVersion((dizquetv, root) => {
+        const app = renderer.createApp(Version, { dizquetv })
+        app.mount(root)
+        return () => app.unmount()
+    })
+    console.log('Vue legacy and standalone version checks passed')
 }
 
 run().catch((error) => { console.error(error); process.exitCode = 1 })

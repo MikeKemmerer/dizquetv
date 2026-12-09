@@ -45,6 +45,9 @@ module.exports = {
         let sourceVersion = 0
         let sessionVersion = 0
         let disposed = false
+        let initialized = false
+        let initializing = false
+        let sourceState = 'idle'
         let queue = Promise.resolve()
         let loads = new WeakMap()
 
@@ -56,23 +59,58 @@ module.exports = {
             if (!origin) return
             currentOrigin.value = origin
             const version = ++sourceVersion
+            sourceState = 'loading'
             libraries.value = []
             customShows.value = []
             try {
                 if (origin.type === 'plex') {
                     const lib = await props.plex.getLibrary(origin.server)
+                    if (disposed || version !== sourceVersion) return
                     const playlists = await props.plex.getPlaylists(origin.server)
                     if (disposed || version !== sourceVersion) return
                     libraries.value = lib.slice()
                     if (playlists.length) {
                         libraries.value.push({ title: 'Playlists', key: '', nested: playlists.map((p) => ({ ...p, type: 'playlist' })) })
                     }
+                    sourceState = 'ready'
                 } else {
                     const shows = await props.dizquetv.getAllShowsInfo()
-                    if (!disposed && version === sourceVersion) customShows.value = shows
+                    if (!disposed && version === sourceVersion) {
+                        customShows.value = shows
+                        sourceState = 'ready'
+                    }
                 }
             } catch (_) {
-                if (!disposed && version === sourceVersion) failure('Unable to load source.')
+                if (!disposed && version === sourceVersion) {
+                    sourceState = 'error'
+                    failure('Unable to load source.')
+                }
+            }
+        }
+
+        async function open() {
+            if (initialized) {
+                if (currentOrigin.value && sourceState !== 'ready') refresh(currentOrigin.value)
+                return
+            }
+            if (initializing) return
+            initializing = true
+            const version = sessionVersion
+            try {
+                const servers = await props.dizquetv.getPlexServers()
+                if (disposed || version !== sessionVersion) return
+                initialized = true
+                if (!servers.length) {
+                    noServers.value = true
+                    return
+                }
+                origins.value = servers.map((server) => ({ type: 'plex', name: `Plex - ${server.name}`, server }))
+                origins.value.push({ type: 'dizquetv', name: 'dizqueTV - Custom Shows' })
+                await refresh(origins.value[0])
+            } catch (_) {
+                if (!disposed && version === sessionVersion) failure('Unable to load Plex servers.')
+            } finally {
+                if (!disposed && version === sessionVersion) initializing = false
             }
         }
 
@@ -93,24 +131,18 @@ module.exports = {
 
         watch([() => selection.value.length, selectionList], scrollIfGlued, { flush: 'post' })
         watch(() => props.visible, (visible) => {
-            if (!visible) resetSession()
+            if (visible) open()
+            else {
+                sourceVersion++
+                initializing = false
+                if (sourceState === 'loading') sourceState = 'idle'
+                resetSession()
+            }
         }, { flush: 'sync' })
 
-        onMounted(async () => {
+        onMounted(() => {
             if (typeof window !== 'undefined') window.addEventListener('resize', scrollIfGlued)
-            try {
-                const servers = await props.dizquetv.getPlexServers()
-                if (disposed) return
-                if (!servers.length) {
-                    noServers.value = true
-                    return
-                }
-                origins.value = servers.map((server) => ({ type: 'plex', name: `Plex - ${server.name}`, server }))
-                origins.value.push({ type: 'dizquetv', name: 'dizqueTV - Custom Shows' })
-                await refresh(origins.value[0])
-            } catch (_) {
-                if (!disposed) failure('Unable to load Plex servers.')
-            }
+            if (props.visible) open()
         })
         onUnmounted(() => {
             disposed = true
@@ -315,7 +347,7 @@ module.exports = {
                                 onChange: (e) => refresh(origins.value[Number(e.target.value)])
                             }, origins.value.map((origin, index) => h('option', { value: index, key: index }, origin.name))),
                             h('div', [
-                                h('button', { type: 'button', class: 'btn btn-sm btn-link', title: 'Refresh', onClick: () => refresh(currentOrigin.value) }, [h('span', { class: 'text-info fa fa-sync' })]),
+                                h('button', { type: 'button', class: 'btn btn-sm btn-link', title: 'Refresh', onClick: () => currentOrigin.value ? refresh(currentOrigin.value) : open() }, [h('span', { class: 'text-info fa fa-sync' })]),
                                 'Content:'
                             ]),
                             h('ul', { class: 'list-group list-group-root plex-panel', style: { height: props.height + 'px', overflowY: 'auto' } },

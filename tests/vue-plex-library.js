@@ -198,7 +198,165 @@ async function run() {
     await testExternalHide()
     await testSelectionFailureAndLimit()
     await testQueuedSourceSwitch()
+    await testLazyLifecycle()
+    await testInterruptedSources()
+    await testInitializationRetry()
     console.log('Vue Plex library checks passed')
+}
+
+async function testInitializationRetry() {
+    const root = node('root')
+    const stalePlaylist = deferred()
+    const visible = vue.ref(true)
+    let serverCalls = 0
+    let playlistCalls = 0
+    const props = {
+        plex: {
+            getLibrary: async () => [{ key: 'library', type: 'show', title: 'Library' }],
+            getPlaylists: async () => ++playlistCalls === 1 ? stalePlaylist.promise : [{ key: 'fresh', title: 'Fresh Playlist' }]
+        },
+        dizquetv: {
+            getPlexServers: async () => {
+                if (++serverCalls === 1) throw new Error('synthetic failure')
+                return [{ name: 'Synthetic' }]
+            }
+        },
+        commonProgramTools: { getProgramDisplayTitle: (item) => item.title }
+    }
+    const app = renderer.createApp({ setup: () => () => vue.h(PlexLibrary, { ...props, visible: visible.value }) })
+    app.mount(root)
+    await settle()
+    assert(text(root).includes('Unable to load Plex servers.'))
+    find(root, (x) => x.type === 'button' && x.props.title === 'Refresh').props.onClick()
+    await settle()
+    visible.value = false
+    await vue.nextTick()
+    visible.value = true
+    await settle()
+    stalePlaylist.resolve([{ key: 'stale', title: 'Stale Playlist' }])
+    await settle()
+    browse(root, 'Playlists').props.onClick()
+    await settle()
+    assert(text(root).includes('Fresh Playlist'))
+    assert(!text(root).includes('Stale Playlist'))
+    assert.strictEqual(serverCalls, 2)
+    assert.strictEqual(playlistCalls, 2)
+    app.unmount()
+}
+
+async function testLazyLifecycle() {
+    const root = node('root')
+    const visible = vue.ref([false, false])
+    const firstServers = deferred()
+    const calls = []
+    let serverCalls = 0
+    const props = {
+        plex: {
+            getLibrary: async () => { calls.push('library'); return [{ key: 'library', type: 'movie', title: 'Library' }] },
+            getPlaylists: async () => { calls.push('playlists'); return [] },
+            getNested: async () => [{ key: 'movie', type: 'movie', title: 'Movie' }]
+        },
+        dizquetv: {
+            getPlexServers: async () => {
+                calls.push('servers')
+                return ++serverCalls === 1 ? firstServers.promise : [{ name: 'Synthetic' }]
+            }
+        },
+        commonProgramTools: { getProgramDisplayTitle: (item) => item.title }
+    }
+    const app = renderer.createApp({
+        setup: () => () => vue.h('div', visible.value.map((shown, index) =>
+            vue.h(PlexLibrary, { ...props, key: index, visible: shown })))
+    })
+    app.mount(root)
+    await settle()
+    assert.deepStrictEqual(calls, [], 'hidden instances do not fetch')
+    visible.value = [true, false]
+    await settle()
+    assert.deepStrictEqual(calls, ['servers'])
+    visible.value = [false, false]
+    await vue.nextTick()
+    visible.value = [true, false]
+    await settle()
+    assert.deepStrictEqual(calls, ['servers', 'servers', 'library', 'playlists'])
+    firstServers.resolve([{ name: 'Stale' }])
+    await settle()
+    assert(!text(root).includes('Stale'))
+    assert(text(root).includes('Plex - Synthetic'))
+    browse(root, 'Library').props.onClick()
+    await settle()
+    find(root, (x) => x.type === 'button' && text(x).includes('Movie')).props.onClick()
+    await settle()
+    visible.value = [false, false]
+    await vue.nextTick()
+    visible.value = [true, false]
+    await settle()
+    assert.deepStrictEqual(calls, ['servers', 'servers', 'library', 'playlists'], 'completed source stays cached on reopen')
+    assert(text(root).includes('Select media items from your plex library above.'))
+    assert(text(root).includes('Movie'), 'browse state remains available')
+    find(root, (x) => x.type === 'button' && x.props.title === 'Refresh').props.onClick()
+    await settle()
+    assert.deepStrictEqual(calls.slice(-2), ['library', 'playlists'])
+    assert(!text(root).includes('Movie'), 'refresh reloads source and clears cached expansion')
+    visible.value = [false, true]
+    await settle()
+    assert.deepStrictEqual(calls.slice(-3), ['servers', 'library', 'playlists'], 'second instance initializes independently')
+    app.unmount()
+}
+
+async function testInterruptedSources() {
+    const root = node('root')
+    const visible = vue.ref(true)
+    const firstLibrary = deferred()
+    const firstShows = deferred()
+    const calls = []
+    let libraryCalls = 0
+    let showCalls = 0
+    const props = {
+        plex: {
+            getLibrary: async () => {
+                calls.push('library')
+                return ++libraryCalls === 1 ? firstLibrary.promise : [{ key: 'library', type: 'show', title: 'Fresh Library' }]
+            },
+            getPlaylists: async () => { calls.push('playlists'); return [] }
+        },
+        dizquetv: {
+            getPlexServers: async () => { calls.push('servers'); return [{ name: 'Synthetic' }] },
+            getAllShowsInfo: async () => {
+                calls.push('shows')
+                return ++showCalls === 1 ? firstShows.promise : [{ id: 'fresh', name: 'Fresh Show', count: 1 }]
+            }
+        },
+        commonProgramTools: { getProgramDisplayTitle: (item) => item.title }
+    }
+    const app = renderer.createApp({ setup: () => () => vue.h(PlexLibrary, { ...props, visible: visible.value }) })
+    app.mount(root)
+    await settle()
+    visible.value = false
+    await vue.nextTick()
+    visible.value = true
+    await settle()
+    assert.deepStrictEqual(calls, ['servers', 'library', 'library', 'playlists'])
+    firstLibrary.resolve([{ key: 'stale', type: 'show', title: 'Stale Library' }])
+    await settle()
+    assert.strictEqual(calls.filter((call) => call === 'playlists').length, 1, 'closed load does not continue to playlists')
+    assert(!text(root).includes('Stale Library'))
+    assert(text(root).includes('Fresh Library'))
+    find(root, (x) => x.type === 'select' && x.props.id === 'source-selector').props.onChange({ target: { value: '1' } })
+    await settle()
+    visible.value = false
+    await vue.nextTick()
+    visible.value = true
+    await settle()
+    firstShows.resolve([{ id: 'stale', name: 'Stale Show', count: 1 }])
+    await settle()
+    assert(text(root).includes('Fresh Show'))
+    assert(!text(root).includes('Stale Show'))
+    assert.strictEqual(showCalls, 2)
+    find(root, (x) => x.type === 'button' && x.props.title === 'Refresh').props.onClick()
+    await settle()
+    assert.strictEqual(showCalls, 3, 'refresh reloads the current custom source')
+    app.unmount()
 }
 
 async function testQueuedSourceSwitch() {
