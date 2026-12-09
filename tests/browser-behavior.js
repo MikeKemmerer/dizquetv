@@ -423,7 +423,7 @@ async function run() {
                             const group = toolsEditor.locator('.channel-tool').filter({
                                 has: page.getByRole('button', { name: action, exact: true }),
                             })
-                            assert.equal(await group.getByLabel(label, { exact: true }).count(), 1,
+                            assert.equal(await group.getByLabel(label).count(), 1,
                                 `${action} lost its associated setting`)
                         }
                         const count = toolsEditor.getByLabel('Episodes per show block:', { exact: true })
