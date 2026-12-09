@@ -21,8 +21,7 @@ function playerHref(endpoint, channel) {
 
 function endpointUrl(endpoint, channel) {
     if (typeof channel === 'undefined') return '--'
-    const path = `/${endpoint}?channel=${channel}`
-    return window.location.href.replace('/#!/player', path)
+    return new URL(`${endpoint}?channel=${encodeURIComponent(channel)}`, window.location.href).href
 }
 
 module.exports = {

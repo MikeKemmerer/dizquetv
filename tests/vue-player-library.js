@@ -107,6 +107,35 @@ async function run() {
     destroy()
     assert.deepStrictEqual(root.children, [])
 
+    for (const [href, base] of [
+        ['https://example.test/#!/player?filter=one#details', 'https://example.test/'],
+        ['https://example.test/?hostQuery=one#!/player?filter=two', 'https://example.test/'],
+        ['https://example.test/dizquetv/#!/player?filter=one', 'https://example.test/dizquetv/'],
+        ['https://example.test/dizquetv/index.html?hostQuery=one#!/player#details', 'https://example.test/dizquetv/']
+    ]) {
+        global.window.location.href = href
+        const deepRoot = node('root')
+        let destroyDeep
+        routes.playerDirective(dizquetv).link({ $on: (_, callback) => { destroyDeep = callback } }, [deepRoot])
+        await settle()
+        find(deepRoot, item => item.type === 'select' && item.props.id === 'channel')
+            .props.onChange({ target: { value: '12' } })
+        const select = find(deepRoot, item => item.type === 'select' && item.props.id === 'endpoint')
+        for (const [endpoint, playlist] of [
+            ['video', './media-player/12.m3u'],
+            ['m3u8', './media-player/fast/12.m3u'],
+            ['radio', './media-player/radio/12.m3u']
+        ]) {
+            select.props.onChange({ target: { value: endpoint } })
+            await vue.nextTick()
+            const expected = `${base}${endpoint}?channel=12`
+            assert(find(deepRoot, item => item.type === 'input' && item.props.value === expected), `${href}: ${expected}`)
+            assert(find(deepRoot, item => item.type === 'a' && item.props.href === playlist))
+            assert.strictEqual(new URL(playlist, href).href, new URL(playlist, base).href)
+        }
+        destroyDeep()
+    }
+
     const libraryRoot = node('root')
     let destroyLibrary
     routes.libraryDirective(dizquetv).link({
