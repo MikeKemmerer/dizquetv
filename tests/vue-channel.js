@@ -192,6 +192,12 @@ function run() {
     assert.strictEqual(validateChannel({ ...valid, number: '23', startTime: new Date(now.getTime() + 1) }, [], true, undefined, now).tab, 'programming')
     assert.strictEqual(validateChannel({ ...valid, number: '23', watermark: { ...valid.watermark, width: 0 } }, [], true, undefined, now).tab, 'ffmpeg')
     assert.strictEqual(validateChannel({ ...valid, number: '23', offlineMode: 'clip' }, [], true, undefined, now).tab, 'flex')
+    assert.strictEqual(validateChannel({ ...valid, offlinePicture: 'not a URL' }, [], false, 22, now).picture,
+        'Please enter a valid picture URL or leave blank.')
+    assert.strictEqual(validateChannel({ ...valid, offlinePicture: '', offlineSoundtrack: 'not a URL' }, [], false, 22, now).tab, 'flex')
+    assert.strictEqual(validateChannel({ ...valid, offlinePicture: '', offlineSoundtrack: '' }, [], false, 22, now).any, false)
+    assert.strictEqual(validateChannel({ ...valid, offlinePicture: 'http://fixture.invalid/screen.png', offlineSoundtrack: 'https://fixture.invalid/sound.mp3' }, [], false, 22, now).any, false)
+    assert.strictEqual(validateChannel({ ...valid, offlineMode: 'clip', offlinePicture: 'bad', offlineSoundtrack: 'bad', fallback: [{ duration: 1000 }] }, [], false, 22, now).any, false)
 
     assert.deepStrictEqual(Object.keys(CHANNEL_CHILD_CONTRACT).sort(), [
         'channelRedirect', 'flexConfig', 'frequencyTweak', 'plexLibrary',
@@ -432,6 +438,172 @@ function run() {
         assert.strictEqual(saves[3].programs[0].title, 'Random scheduled')
         assert.deepStrictEqual(saves[3].randomScheduleBackup, { slots: [{ showId: 'tv.A' }] })
         integration.unmount()
+
+        const nightRoot = { type: 'root', children: [], parent: null }
+        const nightSaves = []
+        const storage = new Map([['channel-programming-list-height', '1']])
+        global.localStorage = {
+            getItem: key => storage.has(key) ? storage.get(key) : null,
+            setItem: (key, value) => storage.set(key, value),
+        }
+        const day = new Date()
+        day.setDate(day.getDate() - 2)
+        day.setHours(6, 0, 0, 0)
+        const nightApp = renderer.createApp(require('../web/vue/channel'), {
+            visible: true, channels: [], channel: {
+                number: 44, name: 'Synthetic night', icon: '', startTime: day.toISOString(),
+                programs: [{ title: 'Synthetic show', duration: 4 * 3600000 }],
+                fillerCollections: [], fallback: [], offlineMode: 'pic',
+            },
+            onDone: async channel => nightSaves.push(channel),
+            dizquetv: {
+                getAllFillersInfo: async () => [],
+                getChannelNumbers: async () => [44, 9],
+                getChannelDescription: async number => ({ number, name: `Channel ${number}` }),
+                getFfmpegSettings: async () => ({ targetResolution: '640x480' }),
+            },
+            resolutionOptions: [{ id: '1920x1080', description: 'Synthetic HD' }],
+        })
+        nightApp.mount(nightRoot)
+        await new Promise(resolve => setTimeout(resolve, 0))
+        const findElement = (node, predicate) => {
+            if (predicate(node)) return node
+            for (const child of node.children || []) {
+                const found = findElement(child, predicate)
+                if (found) return found
+            }
+            return null
+        }
+        const nightClick = async label => {
+            const button = findButton(nightRoot, label)
+            assert(button, `missing ${label}`)
+            button.props.onClick()
+            await nextTick()
+        }
+        const field = label => {
+            const parent = findElement(nightRoot, node => node.type === 'label' &&
+                (node.children || []).some(child => child.type === 'span' &&
+                    (child.children || []).some(text => text.text === label)))
+            assert(parent, `missing field ${label}`)
+            return parent.children.find(child => child.type === 'input' || child.type === 'select')
+        }
+        const viewportNode = () => findElement(nightRoot, node => node.props && node.props.class === 'programming-panes')
+        assert.strictEqual(viewportNode().props.style.maxHeight, '1rem', 'legacy restores a stored height of 1')
+        await nightClick('Shorter')
+        assert.strictEqual(viewportNode().props.style.maxHeight, '2rem', 'legacy zoom-out minimum is 2')
+        await nightClick('Shorter')
+        assert.strictEqual(viewportNode().props.style.maxHeight, '2rem')
+        assert.strictEqual(storage.get('channel-programming-list-height'), '2')
+        await nightClick('Tools')
+        await nightClick('More Tools')
+        const helpText = require('../web/vue/channel-help').TOOL_HELP
+        const countText = text => {
+            let count = 0
+            const visit = node => {
+                if (typeof node.text === 'string' && node.text.includes(text)) count++
+                for (const child of node.children || []) visit(child)
+            }
+            visit(nightRoot)
+            return count
+        }
+        assert.strictEqual(countText(helpText['Block Shuffle']), 0)
+        const helpCheckbox = findElement(nightRoot, node => node.type === 'label' &&
+            (node.children || []).some(child => typeof child.text === 'string' && child.text.includes('Show tool help')))
+        assert(helpCheckbox)
+        helpCheckbox.children.find(child => child.type === 'input').props.onChange({ target: { checked: true } })
+        await nextTick()
+        assert.strictEqual(countText(helpText['Block Shuffle']), 1)
+        assert.strictEqual(countText(helpText['Save Episode Positions']), 1)
+        assert.strictEqual(countText(helpText.Rewind), 1)
+        assert.strictEqual(countText(helpText['More Tools']), 1)
+        helpCheckbox.children.find(child => child.type === 'input').props.onChange({ target: { checked: false } })
+        await nextTick()
+        assert.strictEqual(countText(helpText['Block Shuffle']), 0)
+        assert.strictEqual(findButton(nightRoot, 'Channel at Night').props.disabled, true)
+        field('Restrict start hour:').props.onInput({ target: { value: '3' } })
+        field('Restrict end hour:').props.onInput({ target: { value: '4' } })
+        field('Night redirect start hour:').props.onChange({ target: { value: '22' } })
+        field('Night redirect end hour:').props.onChange({ target: { value: '6' } })
+        field('Night redirect target:').props.onChange({ target: { value: '9' } })
+        await nextTick()
+        assert.strictEqual(findButton(nightRoot, 'Channel at Night').props.disabled, false)
+        await nightClick('Channel at Night')
+        await nightClick('Update Channel')
+        const redirect = nightSaves[0].programs.find(program => program.type === 'redirect')
+        assert.strictEqual(redirect.channel, 9)
+        assert.strictEqual(redirect.duration, 8 * 3600000)
+        assert.strictEqual(new Date(nightSaves[0].startTime).getHours(), 6)
+        await nightClick('Flex')
+        field('Fallback Picture:').props.onInput({ target: { value: 'bad-url' } })
+        await nextTick()
+        await nightClick('Update Channel')
+        assert.strictEqual(nightSaves.length, 1)
+        assert(findElement(nightRoot, node => node.text === 'Please enter a valid picture URL or leave blank.'))
+        field('Fallback Picture:').props.onInput({ target: { value: '' } })
+        field('Sound Track:').props.onInput({ target: { value: 'bad-url' } })
+        await nextTick()
+        await nightClick('Update Channel')
+        assert.strictEqual(nightSaves.length, 1)
+        assert(findElement(nightRoot, node => node.text === 'Please enter a valid soundtrack URL or leave blank.'))
+        await nightClick('FFmpeg')
+        const enableWatermark = findElement(nightRoot, node => node.type === 'label' &&
+            (node.children || []).some(child => typeof child.text === 'string' && child.text.includes('Enable Watermark')))
+        enableWatermark.children.find(child => child.type === 'input').props.onChange({ target: { checked: true } })
+        await nextTick()
+        const previewNode = () => findElement(nightRoot, node => node.props && node.props.class === 'watermark-preview')
+        const previewImage = () => findElement(previewNode(), node => node.type === 'img')
+        assert.strictEqual(previewNode().props.style.paddingBottom, '75%')
+        assert.strictEqual(previewImage().props.style.bottom, '0%')
+        field('Width %:').props.onInput({ target: { value: '25' } })
+        field('Horizontal Margin %:').props.onInput({ target: { value: '7' } })
+        field('Position:').props.onChange({ target: { value: 'top-left' } })
+        field('Watermark Picture URL:').props.onInput({ target: { value: 'http://fixture.invalid/watermark.png' } })
+        await nextTick()
+        assert.strictEqual(previewImage().props.src, 'http://fixture.invalid/watermark.png')
+        assert.strictEqual(previewImage().props.style.width, '25%')
+        assert.strictEqual(previewImage().props.style.left, '7%')
+        assert.strictEqual(previewImage().props.style.top, '0%')
+        field('Channel Resolution:').props.onChange({ target: { value: '1920x1080' } })
+        await nextTick()
+        assert.strictEqual(previewNode().props.style.paddingBottom, '56.25%')
+        nightApp.unmount()
+        delete global.localStorage
+
+        const incompleteRoot = { type: 'root', children: [], parent: null }
+        const incompleteSaves = []
+        const incompleteSource = {
+            number: 70, name: 'Synthetic incomplete metadata', icon: '',
+            startTime: new Date(Date.now() - 60000).toISOString(),
+            programs: [
+                { type: 'episode', title: 'Unknown episode', showTitle: 'Fixture show', duration: 60000 },
+                { type: 'episode', title: 'Complete episode', showTitle: 'Fixture show', season: 2, episode: 3, duration: 60000 },
+                { type: 'episode', title: 'Partial episode', showTitle: 'Fixture show', season: 1, duration: 60000 },
+                { type: 'episode', title: 'Custom episode', showTitle: 'Other show', customShowId: 'fixture', customShowName: 'Custom show', customOrder: 0, duration: 60000 },
+            ],
+            fallback: [], fillerCollections: [], offlineMode: 'pic',
+        }
+        const realTools = require('../web/services/common-program-tools')(showInfo)
+        const incompleteApp = renderer.createApp(require('../web/vue/channel'), {
+            visible: true, channels: [], channel: incompleteSource,
+            dizquetv: { getAllFillersInfo: async () => [] }, commonProgramTools: realTools,
+            onDone: async channel => incompleteSaves.push(channel),
+        })
+        incompleteApp.mount(incompleteRoot)
+        await nextTick()
+        const hasText = text => !!findElement(incompleteRoot, node => typeof node.text === 'string' && node.text.includes(text))
+        assert(hasText('Fixture show - Unknown episode'))
+        assert(hasText('Fixture show - S02E03'))
+        assert(hasText('Fixture show - S01'))
+        assert(hasText('Custom show X01 (Other show - Custom episode)'))
+        const incompleteSave = findButton(incompleteRoot, 'Update Channel')
+        assert(incompleteSave)
+        incompleteSave.props.onClick()
+        await nextTick()
+        assert.strictEqual(incompleteSaves.length, 1)
+        assert.strictEqual(incompleteSaves[0].programs[0].season, undefined)
+        assert.strictEqual(incompleteSaves[0].programs[0].episode, undefined)
+        assert.strictEqual(incompleteSaves[0].programs[0].title, 'Unknown episode')
+        incompleteApp.unmount()
         console.log('Vue channel editor data preservation tests passed.')
     }).catch(error => {
         console.error(error)

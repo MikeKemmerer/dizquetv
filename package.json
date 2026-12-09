@@ -4,7 +4,7 @@
   "description": "Create LiveTV channels from your Plex media",
   "main": "index.js",
   "scripts": {
-    "test": "node tests/regression.js && node tests/api-clients.js && node tests/version-vue.js && node tests/vue-player-library.js && node tests/vue-guide.js && node tests/vue-schedules.js && node tests/vue-collections.js && node tests/vue-channel.js && node tests/vue-channel-children.js && node tests/vue-channels.js && node tests/vue-plex-library.js && node tests/vue-notifications.js && node tests/vue-shell.js && node tests/vue-migration-data-tools.js && node tests/vue-migration-programming.js && node web/vue/settings/components.test.js",
+    "test": "node tests/regression.js && node tests/api-clients.js && node tests/version-vue.js && node tests/vue-player-library.js && node tests/vue-guide.js && node tests/vue-schedules.js && node tests/vue-collections.js && node tests/vue-channel.js && node tests/vue-channel-children.js && node tests/vue-channel-help.js && node tests/vue-channels.js && node tests/vue-plex-library.js && node tests/vue-notifications.js && node tests/vue-shell.js && node tests/vue-migration-data-tools.js && node tests/vue-migration-programming.js && node web/vue/settings/components.test.js",
     "start": "node index.js",
     "build": "browserify ./web/app.js -o ./web/public/bundle.js",
     "dev-client": "watchify ./web/app.js -o ./web/public/bundle.js",

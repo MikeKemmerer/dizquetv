@@ -1,4 +1,5 @@
 const { h, onBeforeUnmount, onMounted, reactive, ref, watch } = require('vue')
+const { ToolHelp, WatermarkPreview } = require('../channel-help')
 
 const MAX_CHANNEL_NUMBER = 9999
 const MAX_PROGRAMS = 50000
@@ -323,12 +324,16 @@ function validateChannel(channel, channels, isNew, originalNumber, now = new Dat
         errors.watermark = 'Horizontal margin + width should not exceed 100.'
     } else if (channel.watermark && channel.watermark.enabled && !validNumber(channel.watermark.duration, 0)) {
         errors.watermark = 'Please include a valid watermark duration.'
+    } else if (channel.offlineMode === 'pic' && channel.offlinePicture && !validURL(channel.offlinePicture)) {
+        errors.picture = 'Please enter a valid picture URL or leave blank.'
+    } else if (channel.offlineMode === 'pic' && channel.offlineSoundtrack && !validURL(channel.offlineSoundtrack)) {
+        errors.sound = 'Please enter a valid soundtrack URL or leave blank.'
     } else if (channel.offlineMode !== 'pic' && (!Array.isArray(channel.fallback) || channel.fallback.length === 0)) {
         errors.fallback = 'Either add a fallback clip or change the fallback mode to Picture.'
     }
     const errorTab = errors.number || errors.name || errors.icon ? 'basic'
         : errors.startTime || errors.programs ? 'programming'
-            : errors.watermark ? 'ffmpeg' : errors.fallback ? 'flex' : undefined
+            : errors.watermark ? 'ffmpeg' : errors.fallback || errors.picture || errors.sound ? 'flex' : undefined
     if (errorTab) errors.tab = errorTab
     errors.any = Object.keys(errors).length > 0
     return errors
@@ -422,6 +427,8 @@ module.exports = {
         const rerunRepeats = ref(2)
         const nightStart = ref(20)
         const nightEnd = ref(6)
+        const atNightStart = ref(-1)
+        const atNightEnd = ref(-1)
         const atNightChannelNumber = ref(-1)
         const slideDuration = ref(MINUTE)
         const screen = reactive({ width: 1920, height: 1080 })
@@ -1017,8 +1024,26 @@ module.exports = {
             if (program.type === 'redirect') return `Redirect to channel ${program.channel}`
             if (program.isOffline) return 'Flex'
             const tools = props.commonProgramTools
-            if (tools && tools.getProgramDisplayTitle) return tools.getProgramDisplayTitle(program)
-            return program.title || program.showTitle || 'Program'
+            if (tools && typeof tools.getProgramDisplayTitle === 'function') {
+                try {
+                    const title = tools.getProgramDisplayTitle(program)
+                    if (title) return title
+                } catch (_) {
+                    // Legacy metadata can omit fields expected by the shared formatter.
+                }
+            }
+            let title = program.title || program.showTitle || 'Program'
+            if (program.type === 'episode' && program.showTitle) {
+                const season = program.season == null ? '' : `S${String(program.season).padStart(2, '0')}`
+                const episode = program.episode == null ? '' : `E${String(program.episode).padStart(2, '0')}`
+                title = [program.showTitle, season + episode || program.title].filter(Boolean).join(' - ')
+            }
+            if (program.customShowId != null && program.customShowName) {
+                const order = Number.isFinite(Number(program.customOrder)) && program.customOrder != null
+                    ? ` X${String(Number(program.customOrder) + 1).padStart(2, '0')}` : ''
+                title = `${program.customShowName}${order} (${title})`
+            }
+            return title
         }
         function optionList(options, value, onChange, label) {
             return h('label', { class: 'form-group' }, [
@@ -1148,7 +1173,9 @@ module.exports = {
                 ['Reruns', () => doReruns(rerunStart.value, rerunBlockSize.value, rerunRepeats.value)],
                 ['Restrict Hours', () => restrictHours(nightStart.value, nightEnd.value)],
                 ['Channel at Night', () => {
-                    if (atNightChannelNumber.value >= 0) restrictHours(nightEnd.value, nightStart.value, atNightChannelNumber.value)
+                    if (knownChannels.value.some(item => Number(item.id) === atNightChannelNumber.value)) {
+                        restrictHours(atNightEnd.value, atNightStart.value, atNightChannelNumber.value)
+                    }
                 }],
                 ['Rewind', () => slidePrograms(-slideDuration.value)],
                 ['Forward', () => slidePrograms(slideDuration.value)],
@@ -1216,6 +1243,10 @@ module.exports = {
                         input('Rerun repeats:', rerunRepeats.value, value => { rerunRepeats.value = Number(value) }, { type: 'number', min: 2 }),
                         input('Restrict start hour:', nightStart.value, value => { nightStart.value = Number(value) }, { type: 'number', min: 0, max: 23 }),
                         input('Restrict end hour:', nightEnd.value, value => { nightEnd.value = Number(value) }, { type: 'number', min: 0, max: 23 }),
+                        optionList([{ id: -1, description: 'Start' }, ...Array.from({ length: 24 }, (_, id) => ({ id, description: `${id}:00` }))],
+                            atNightStart.value, value => { atNightStart.value = Number(value) }, 'Night redirect start hour:'),
+                        optionList([{ id: -1, description: 'End' }, ...Array.from({ length: 24 }, (_, id) => ({ id, description: `${id}:00` }))],
+                            atNightEnd.value, value => { atNightEnd.value = Number(value) }, 'Night redirect end hour:'),
                         optionList([{ id: -1, description: 'No redirect' }, ...knownChannels.value],
                             atNightChannelNumber.value, value => { atNightChannelNumber.value = Number(value) }, 'Night redirect target:'),
                         optionList([
@@ -1225,13 +1256,21 @@ module.exports = {
                         ], slideDuration.value, value => { slideDuration.value = Number(value) }, 'Slide amount:'),
                     ]) : null,
                     ...visibleButtons.map(([title, action]) =>
-                        h('button', {
+                        h('div', { class: 'channel-tool', key: title }, [
+                            h('button', {
                             class: 'btn btn-sm btn-warning m-1',
                             type: 'button',
-                            disabled: title === 'Pad Times' &&
-                                PAD_TIME_OPTIONS.find(option => option.key === paddingMode.value).id === -1,
+                            disabled: (title === 'Pad Times' &&
+                                PAD_TIME_OPTIONS.find(option => option.key === paddingMode.value).id === -1) ||
+                                (title === 'Channel at Night' &&
+                                    (loadingChannels.value || atNightStart.value < 0 || atNightEnd.value < 0 ||
+                                        atNightStart.value === atNightEnd.value ||
+                                        !knownChannels.value.some(item => Number(item.id) === atNightChannelNumber.value))),
                             onClick: action,
-                        }, title)),
+                            }, title),
+                            title !== 'Recover Episode Positions' && title !== 'Forward'
+                                ? h(ToolHelp, { tool: title, visible: showHelp.value }) : null,
+                        ])),
                 ]) : null,
                 h('div', [
                     h('button', { type: 'button', onClick: () => {
@@ -1244,6 +1283,7 @@ module.exports = {
                     } }, 'Shorter'),
                     h('button', { type: 'button', disabled: !showTools.value, onClick: toggleAdvancedTools },
                         advancedTools.value ? 'Less Tools' : 'More Tools'),
+                    showTools.value ? h(ToolHelp, { tool: 'More Tools', visible: showHelp.value }) : null,
                 ]),
                 slots.programmingTools ? slots.programmingTools({ channel, refreshDuration, mutatePrograms }) : null,
             ])
@@ -1256,7 +1296,9 @@ module.exports = {
                     channel.offlineMode, value => { channel.offlineMode = value }, 'Fallback Mode:'),
                 channel.offlineMode === 'pic' ? h('div', [
                     input('Fallback Picture:', channel.offlinePicture, value => { channel.offlinePicture = value }, { type: 'url' }),
+                    errorFor('picture'),
                     input('Sound Track:', channel.offlineSoundtrack, value => { channel.offlineSoundtrack = value }, { type: 'url' }),
+                    errorFor('sound'),
                 ]) : h('div', [
                     programRows(channel.fallback, true),
                     h('button', { type: 'button', class: 'btn btn-warning', onClick: () => { fallbackVisible.value = true } }, 'Pick fallback'),
@@ -1313,11 +1355,10 @@ module.exports = {
                     check('Disable Image Scaling', watermark.fixedSize, value => { watermark.fixedSize = value }),
                     check('Animated Image', watermark.animated, value => { watermark.animated = value }),
                     input('Overlay Duration (seconds) (0 = permanent):', watermark.duration, value => { watermark.duration = Number(value) }, { type: 'number', min: 0 }),
-                    watermark.url || channel.icon ? h('img', {
-                        src: watermark.url || channel.icon,
-                        alt: 'Watermark preview',
-                        style: watermark.fixedSize ? {} : { width: `${watermark.width}%` },
-                    }) : null,
+                    h(WatermarkPreview, {
+                        watermark, icon: channel.icon || '',
+                        resolution: channel.transcoding.targetResolution || '', screen,
+                    }),
                     errorFor('watermark'),
                 ]) : null,
                 h('hr'),
