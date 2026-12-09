@@ -11,12 +11,18 @@ on:
         description: Build and inspect all supported platform archives
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      all-platform-packaging:
+        description: Build and inspect all supported platform archives
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-validation-${{ github.event.pull_request.number || github.ref }}
+  group: pr-validation-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
