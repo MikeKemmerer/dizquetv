@@ -117,6 +117,51 @@ async function run() {
     await channels.saveChannel(2, renumbered, { allowRenumber: true })
     assert.strictEqual(stored.get(2).onDemand.playedOffset, 300000)
     assert.strictEqual(stored.get(2)._originalChannelNumber, undefined)
+
+    const activeOriginal = copy(initial)
+    activeOriginal.onDemand.paused = false
+    activeOriginal.onDemand.firstProgramModulo = 123456
+    stored.set(1, copy(activeOriginal))
+    cache.clear()
+    onDemand.setActiveChannelService({ isActive: number => number === 1 })
+    const activeRenumbered = { ...copy(activeOriginal), number: 2, _originalChannelNumber: 1 }
+    const activeLookupStart = lookups.length
+    await channels.saveChannel(2, activeRenumbered, { allowRenumber: true })
+    assert.deepStrictEqual(lookups.slice(activeLookupStart), [1])
+    assert.deepStrictEqual(stored.get(2).onDemand, activeOriginal.onDemand,
+        'renumbering an active channel preserves its playback state and progress')
+    assert.strictEqual(stored.get(2).startTime, activeOriginal.startTime)
+    assert.deepStrictEqual(stored.get(2).programs, activeOriginal.programs)
+    assert.strictEqual(stored.get(2)._originalChannelNumber, undefined)
+
+    onDemand.setActiveChannelService({ isActive: () => false })
+    stored.set(1, copy(activeOriginal))
+    cache.clear()
+    await channels.saveChannel(2, { ...copy(activeOriginal), number: 2, _originalChannelNumber: 1 },
+        { allowRenumber: true })
+    assert.strictEqual(stored.get(2).onDemand.paused, true, 'inactive renumbered channels are paused')
+    assert.strictEqual(stored.get(2).onDemand.playedOffset, 0)
+
+    onDemand.setActiveChannelService({ isActive: number => number === 1 })
+    cache.clear()
+    await channels.saveChannel(3, { ...copy(activeOriginal), number: 3, _originalChannelNumber: 1 })
+    assert.strictEqual(stored.get(3).onDemand.paused, true, 'normal saves do not trust the original number')
+    assert.strictEqual(stored.get(3).onDemand.playedOffset, 0)
+
+    onDemand.setActiveChannelService({ isActive: number => number === 4 })
+    cache.clear()
+    await channels.saveChannel(5, { ...copy(activeOriginal), number: 5, _originalChannelNumber: 4 },
+        { allowRenumber: true })
+    assert.strictEqual(stored.get(5).onDemand.paused, true, 'a missing original channel cannot supply activity')
+    assert.strictEqual(stored.get(5).onDemand.playedOffset, 0)
+
+    onDemand.setActiveChannelService({ isActive: number => number === 2 })
+    cache.clear()
+    await channels.saveChannel(2, { ...copy(activeOriginal), number: 2, _originalChannelNumber: 1 },
+        { allowRenumber: true })
+    assert.deepStrictEqual(stored.get(2).onDemand, activeOriginal.onDemand,
+        'activity at the destination number is still respected')
+    onDemand.setActiveChannelService(null)
     const untrustedCreation = copy(initial)
     untrustedCreation.number = 3
     untrustedCreation._originalChannelNumber = 1

@@ -36,9 +36,10 @@ class ChannelService extends events.EventEmitter {
             Object.prototype.hasOwnProperty.call(channelJson, '_originalChannelNumber');
         const originalNumber = hasOriginalNumber
             ? channelNumber(channelJson._originalChannelNumber) : number;
+        const previousNumber = options && options.allowRenumber ? originalNumber : number;
         let previousChannel = null;
         if (this.onDemandService != null && (!options || options.ignoreOnDemand !== true)) {
-            const existing = await this.getChannel(options && options.allowRenumber ? originalNumber : number);
+            const existing = await this.getChannel(previousNumber);
             previousChannel = existing == null ? null : JSON.parse(JSON.stringify(existing));
         }
         let channel = cleanUpChannel(channelJson);
@@ -50,7 +51,7 @@ class ChannelService extends events.EventEmitter {
             ( (typeof(options) === 'undefined') || (options.ignoreOnDemand !== true) )
         ) {
             ignoreOnDemand = false;
-            this.onDemandService.fixupChannelBeforeSave( channel, previousChannel );
+            this.onDemandService.fixupChannelBeforeSave( channel, previousChannel, previousNumber );
         }
         channelCache.saveChannelConfig( number, channel);
         await this.channelDB.saveChannel( number, channel );

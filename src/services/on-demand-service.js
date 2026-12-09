@@ -113,9 +113,12 @@ class OnDemandService
         this.updateChannelSync(channel);
     }
 
-    fixupChannelBeforeSave(channel, previousChannel) {
+    fixupChannelBeforeSave(channel, previousChannel, previousNumber) {
         let isActive = false;
-        if (this.activeChannelService != null && this.activeChannelService.isActive(channel.number) ) {
+        if (this.activeChannelService != null &&
+            (this.activeChannelService.isActive(channel.number) ||
+                (previousChannel != null && previousNumber != null && previousNumber !== channel.number &&
+                    this.activeChannelService.isActive(previousNumber)))) {
             isActive = true;
         }
         if (typeof(channel.onDemand) === 'undefined') {
