@@ -142,8 +142,7 @@ async function run() {
             server.listen(0, '127.0.0.1', resolve)
         })
         origin = `http://127.0.0.1:${server.address().port}`
-        const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ||
-            (fs.existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined)
+        const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined
         context = await chromium.launchPersistentContext(path.join(scratch, 'profile'), {
             headless: true, executablePath, timeout: 30000, serviceWorkers: 'block',
             args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']
