@@ -10,10 +10,10 @@ const fpsOptions = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60, 120].map(id => ({ 
 const template = `
 <section>
   <small v-if="settingsError" class="text-danger">{{ settingsError }}</small>
-  <h5>FFMPEG Settings
-    <button class="pull-right btn btn-sm btn-success" @click="updateSettings(settings)">Update</button>
-    <button class="pull-right btn btn-sm btn-warning" @click="resetSettings(settings)">Reset Options</button>
-  </h5><hr><h6>FFMPEG Executable Path</h6>
+  <div class="page-heading"><h5>FFMPEG Settings</h5><div class="action-group">
+    <button class="btn btn-sm btn-warning" @click="resetSettings(settings)">Reset Options</button>
+    <button class="btn btn-sm btn-success" @click="updateSettings(settings)">Update</button>
+  </div></div><hr><h6>FFMPEG Executable Path</h6>
   <div v-if="settings">
     <div v-if="settings.lock !== true" class="row"><div class="col-sm-9">
       <label>Path</label><input id="ffmpegPath" class="form-control form-control-sm" v-model="settings.ffmpegPath">

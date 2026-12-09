@@ -1,10 +1,10 @@
 const setNumberInput = require('./number-input');
 const template = `
 <section>
-  <h5>HDHR Settings
-    <button class="pull-right btn btn-sm btn-success" @click="updateSettings(settings)">Update</button>
-    <button class="pull-right btn btn-sm btn-warning" @click="resetSettings(settings)">Reset Options</button>
-  </h5><br>
+  <div class="page-heading"><h5>HDHR Settings</h5><div class="action-group">
+    <button class="btn btn-sm btn-warning" @click="resetSettings(settings)">Reset Options</button>
+    <button class="btn btn-sm btn-success" @click="updateSettings(settings)">Update</button>
+  </div></div>
   <div v-if="settings" class="row"><div class="col-sm-6"><h6>Auto-Discovery</h6>
     <div class="form-check"><input id="ad" type="checkbox" class="form-check-input" v-model="settings.autoDiscovery"><label for="ad">Enable SSDP server</label></div>
     <p class="text-center text-info">* Restart required</p></div>

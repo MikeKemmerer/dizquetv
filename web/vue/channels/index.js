@@ -199,19 +199,21 @@ module.exports = {
                     childComponents: dependency('childComponents') || {},
                     onDone: onChannelConfigDone,
                 }) : null,
-                h('h5', [
-                    'Channels',
-                    h('button', {
-                        class: 'pull-right btn btn-sm btn-primary',
-                        type: 'button', 'aria-label': 'Create channel', disabled: locked,
-                        onClick: () => selectChannel(-1),
-                    }, [h('span', { class: 'fa fa-plus' })]),
+                h('div', { class: 'page-heading' }, [
+                    h('h5', 'Channels'),
+                    h('div', { class: 'action-group' }, [
+                        h('button', {
+                            type: 'button', class: 'btn btn-sm btn-link', disabled: locked,
+                            onClick: refreshChannels,
+                        }, 'Refresh channels'),
+                        h('button', {
+                            class: 'btn btn-sm btn-primary',
+                            type: 'button', 'aria-label': 'Create channel', disabled: locked,
+                            onClick: () => selectChannel(-1),
+                        }, [h('span', { class: 'fa fa-plus', 'aria-hidden': 'true' })]),
+                    ])
                 ]),
                 state.error ? h('p', { role: 'alert', class: 'text-danger' }, state.error) : null,
-                h('button', {
-                    type: 'button', class: 'btn btn-sm btn-link', disabled: locked,
-                    onClick: refreshChannels,
-                }, 'Refresh channels'),
                 state.loading ? h('p', { role: 'status' }, 'Loading channels…') : null,
                 h('table', { class: 'table', 'aria-label': 'Channels', 'aria-busy': state.loading || state.busy }, [
                     h('thead', [h('tr', ['Number', 'Icon', 'Name', ''].map(text => h('th', text)))]),

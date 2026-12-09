@@ -28,6 +28,8 @@ async function run() {
     const unexpected = []
     const blocked = []
     const pageErrors = []
+    let releaseLogo
+    const delayedLogo = new Promise(resolve => { releaseLogo = resolve })
     try {
         const bundle = await build({
             entryPoints: [path.join(root, 'web/app.js')], bundle: true, write: false,
@@ -52,6 +54,16 @@ async function run() {
                 if (pathname === '/bundle.js') return send(200, bundle.outputFiles[0].contents, 'text/javascript')
                 if (pathname === '/version.js') return send(200, '', 'text/javascript')
                 if (pathname === '/api/events') { res.writeHead(204); return res.end() }
+                const logo = pathname.match(/^\/synthetic-logo\/(portrait|wide|square|delayed|broken)\.svg$/)
+                if (logo) {
+                    if (logo[1] === 'broken') return send(404, '')
+                    if (logo[1] === 'delayed') await delayedLogo
+                    const [width, height] = {
+                        portrait: [200, 3000], wide: [2400, 160],
+                        square: [1024, 1024], delayed: [600, 900]
+                    }[logo[1]]
+                    return send(200, `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="navy"/></svg>`, 'image/svg+xml')
+                }
                 if (pathname === '/api/channelNumbers') return send(200, [...channels.keys()])
                 if (pathname === '/api/ffmpeg-settings') return send(200, { targetResolution: '1920x1080' })
                 if (pathname === '/api/fillers') return send(200, [])
@@ -222,6 +234,138 @@ async function run() {
             assert.equal(await urlInput.inputValue(), `${origin}/${endpoint}?channel=7`)
             assert.equal(await page.locator('a.player-button').getAttribute('href'), `./media-player/${suffix}7.m3u`)
         }
+        channels.get(7).icon = '/synthetic-logo/portrait.svg'
+        for (const [index, shape] of ['wide', 'square', 'delayed', 'broken', null].entries()) {
+            const number = index + 8
+            channels.set(number, {
+                ...structuredClone(channels.get(7)), number,
+                name: `Synthetic Channel ${number} with a deliberately long descriptive name`,
+                icon: shape ? `/synthetic-logo/${shape}.svg` : ''
+            })
+        }
+        await page.goto(`${origin}/#!/guide`, { waitUntil: 'domcontentloaded' })
+        const guideRows = page.locator('.guide-channel-row')
+        await page.waitForFunction(() => document.querySelectorAll('.guide-channel-row .guide-program').length === 6)
+        const heights = () => guideRows.evaluateAll(rows => rows.map(row => row.getBoundingClientRect().height))
+        const beforeImages = await heights()
+        assert(Math.max(...beforeImages) - Math.min(...beforeImages) < 1,
+            `Rows differ before images finish loading: ${JSON.stringify(await guideRows.evaluateAll(rows =>
+                rows.map(row => ({ height: row.getBoundingClientRect().height,
+                    identity: row.querySelector('.guide-identity').getBoundingClientRect().height,
+                    logo: row.querySelector('.guide-logo').getBoundingClientRect().height,
+                    image: row.querySelector('img')?.getBoundingClientRect().height,
+                    program: row.querySelector('.guide-program').getBoundingClientRect().height }))))}`)
+        assert.equal(await page.locator('img[src$="/delayed.svg"]').evaluate(img => img.complete), false)
+        releaseLogo()
+        await page.waitForFunction(() => [...document.querySelectorAll('.guide-logo img')].every(img => img.complete))
+        assert.deepEqual(await heights(), beforeImages, 'Image load changed guide row heights')
+        assert.equal(await page.locator('img[src$="/broken.svg"]').evaluate(img => img.naturalWidth), 0)
+        assert.equal(await page.locator('.guide-logo img').evaluateAll(images =>
+            images.every(img => getComputedStyle(img).objectFit === 'contain')), true)
+
+        async function assertFits(target) {
+            assert.equal(await target.evaluate(() =>
+                document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), true,
+            'The page scrolls sideways')
+        }
+        for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }, { width: 320, height: 720 }]) {
+            await page.setViewportSize(viewport)
+            await assertFits(page)
+            const rowHeights = await heights()
+            assert(rowHeights.every(height => Math.abs(height - 64) < 1), 'Logo changed the normal guide row height')
+            const controls = await page.locator('.guide-controls button').evaluateAll(buttons =>
+                buttons.map(button => {
+                    const rect = button.getBoundingClientRect()
+                    return { width: rect.width, height: rect.height, name: button.getAttribute('aria-label') }
+                }))
+            assert(controls.every(button => button.width >= 24 && button.height >= 24 && button.name))
+            const scroller = page.getByRole('region', { name: 'Tv Guide', exact: true })
+            assert.equal(await scroller.getAttribute('tabindex'), '0')
+            if (viewport.width < 768) {
+                const marker = page.locator('.tv-guide-now')
+                const before = await marker.boundingBox()
+                const distance = await scroller.evaluate(element => {
+                    element.scrollLeft += 80
+                    return element.scrollLeft
+                })
+                const after = await marker.boundingBox()
+                assert(distance > 0 && Math.abs(before.x - after.x - distance) < 1,
+                    'Current-time marker detached from horizontally scrolling guide')
+                await scroller.evaluate(element => { element.scrollLeft = 0 })
+            }
+        }
+        const largerText = await page.addStyleTag({ content: 'html { font-size: 200%; }' })
+        await assertFits(page)
+        assert((await heights()).every(height => Math.abs(height - 128) < 1),
+            'Guide rows do not scale uniformly with enlarged text')
+        await largerText.evaluate(element => element.remove())
+        await Promise.all([
+            page.waitForResponse(response => response.url().includes('/api/guide/channels/7')),
+            page.getByRole('button', { name: 'Zoom in', exact: true }).first().click()
+        ])
+        assert((await heights()).every(height => Math.abs(height - 64) < 1))
+
+        await page.goto(`${origin}/#!/channels`)
+        await page.getByRole('button', { name: 'Synthetic Edited', exact: true }).click()
+        const phoneEditor = page.locator('.channel-editor-dialog')
+        await phoneEditor.getByRole('button', { name: 'Properties', exact: true }).click()
+        await phoneEditor.locator('#channelName').fill('Unsaved phone draft')
+        await phoneEditor.getByRole('button', { name: 'Programming', exact: true }).click()
+        await phoneEditor.getByRole('button', { name: 'Tools', exact: true }).click()
+        assert.equal(await phoneEditor.evaluate(element => {
+            const rect = element.getBoundingClientRect()
+            return rect.left >= 0 && rect.right <= innerWidth &&
+                element.scrollWidth <= element.clientWidth + 1
+        }), true, 'Expanded editor overflows the phone viewport')
+        const cancel = phoneEditor.getByRole('button', { name: 'Cancel', exact: true })
+        await cancel.focus()
+        await page.keyboard.press('Tab')
+        await page.keyboard.press('Shift+Tab')
+        assert.equal(await cancel.evaluate(element =>
+            element === document.activeElement && getComputedStyle(element).outlineStyle !== 'none'), true)
+        const cancelBox = await cancel.boundingBox()
+        assert(cancelBox.y >= 0 && cancelBox.y + cancelBox.height <= 720)
+        await cancel.click()
+        assert.equal(writes.length, 2, 'Cancelling a phone edit changed saved data')
+        await page.getByRole('button', { name: 'Synthetic Edited', exact: true }).waitFor()
+        await assertFits(page)
+        await page.goto(`${origin}/#!/settings#ffmpeg`)
+        await page.getByRole('heading', { name: 'FFMPEG Settings', exact: true }).waitFor()
+        await page.locator('#ffmpegPath').waitFor()
+        await assertFits(page)
+        const resetBox = await page.getByRole('button', { name: 'Reset Options', exact: true }).boundingBox()
+        const updateBox = await page.getByRole('button', { name: 'Update', exact: true }).boundingBox()
+        assert(resetBox.x >= 0 && updateBox.x >= 0 &&
+            resetBox.x + resetBox.width <= 320 && updateBox.x + updateBox.width <= 320)
+
+        const touch = await context.browser().newContext({
+            viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block'
+        })
+        try {
+            await touch.route('**/*', route => {
+                if (new URL(route.request().url()).origin === origin) return route.continue()
+                blocked.push(route.request().url())
+                return route.abort()
+            })
+            const phone = await touch.newPage()
+            phone.on('pageerror', error => pageErrors.push(error.message))
+            await phone.goto(`${origin}/#!/guide`)
+            await phone.getByText('Synthetic Film', { exact: true }).first().waitFor()
+            assert.equal(await phone.evaluate(() => matchMedia('(pointer: coarse)').matches), true)
+            await assertFits(phone)
+            assert.equal(await phone.locator('.guide-controls button, .play-channel').evaluateAll(elements =>
+                elements.every(element => {
+                    const rect = element.getBoundingClientRect()
+                    return rect.width >= 48 && rect.height >= 48
+                })), true, 'Guide touch targets are too small')
+            const play = phone.getByRole('button', {
+                name: 'Attempt to play channel: 7 - Synthetic Edited in local media player', exact: true
+            })
+            assert.equal(await play.isVisible(), true, 'Touch playback requires hovering')
+            assert.equal(await play.getAttribute('href'), '/media-player/7.m3u')
+        } finally {
+            await touch.close()
+        }
         assert.deepEqual(plexRequests, [
             '/library/sections', '/library/sections/1/genre', '/playlists',
             '/library/sections/1/all', '/library/sections/1/collections'
@@ -229,7 +373,7 @@ async function run() {
         assert.deepEqual(unexpected, [])
         assert.deepEqual(blocked, [])
         assert.deepEqual(pageErrors, [])
-        console.log('Browser behavior checks passed (channel, Plex browse, guide, player)')
+        console.log('Browser behavior checks passed (channel, Plex browse, guide, player, mobile layout and touch)')
     } catch (error) {
         console.error('Fixture diagnostics:', { plexRequests, unexpected, blocked, pageErrors })
         throw error
