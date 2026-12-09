@@ -80,13 +80,21 @@ module.exports = {
             if (glued && selectionList.value) selectionList.value.scrollTop = selectionList.value.scrollHeight
         }
 
+        function resetSession() {
+            sessionVersion++
+            queue = Promise.resolve()
+            pending.value = 0
+            loads = new WeakMap()
+            dragItem = null
+            dropIndex.value = null
+            selection.value = []
+            error.value = ''
+        }
+
         watch([() => selection.value.length, selectionList], scrollIfGlued, { flush: 'post' })
         watch(() => props.visible, (visible) => {
-            if (!visible) {
-                dragItem = null
-                dropIndex.value = null
-            }
-        })
+            if (!visible) resetSession()
+        }, { flush: 'sync' })
 
         onMounted(async () => {
             if (typeof window !== 'undefined') window.addEventListener('resize', scrollIfGlued)
@@ -215,14 +223,7 @@ module.exports = {
             }
             const result = cancel ? [] : selection.value.slice()
             const position = cancel ? undefined : insertPoint.value
-            sessionVersion++
-            queue = Promise.resolve()
-            pending.value = 0
-            loads = new WeakMap()
-            dragItem = null
-            dropIndex.value = null
-            selection.value = []
-            error.value = ''
+            resetSession()
             emit('finish', result, position)
             emit('update:visible', false)
         }
@@ -267,8 +268,10 @@ module.exports = {
             const canSelect = isLibrary ? ['show', 'movie', 'artist'].includes(item.type) :
                 ['playlist', 'show', 'collection', 'genre', 'artist', 'season', 'album'].includes(item.type)
             const image = item.type === 'episode' ? item.episodeIcon : item.icon
-            return h('li', { class: 'list-group-item', key: item.key }, [
-                h('div', { class: 'flex-container library-item-hover' }, [
+            const rowStyle = isLibrary ? '' : leaf ? ' list-group-item-video' :
+                depth === 1 ? ' list-group-item-secondary' : ' list-group-item-dark'
+            return h('li', { class: 'list-group-item' + rowStyle, key: item.key }, [
+                h('div', { class: 'flex-container library-item-hover' + (isLibrary ? (displayImages.value ? ' w_images' : ' wo_images') : '') }, [
                     h('button', {
                         type: 'button', class: 'btn btn-sm btn-link flex-grow-1 text-start',
                         'aria-expanded': leaf ? undefined : !!item.collapse,
@@ -277,7 +280,8 @@ module.exports = {
                         !leaf ? h('span', { class: 'fa ' + (item.collapse ? 'fa-chevron-down' : 'fa-chevron-right') + ' tab' }) : null,
                         displayImages.value && image ? h('img', { src: image, loading: 'lazy', alt: '' }) : null,
                         h('span', displayTitle(item)),
-                        leaf && item.durationStr ? h('span', ' ' + item.durationStr) : null
+                        leaf && item.durationStr ? h('span', ' ' + item.durationStr) : null,
+                        leaf ? h('span', { class: 'fa fa-plus-circle btn', 'aria-hidden': 'true' }) : null
                     ]),
                     canSelect ? h('button', {
                         type: 'button', class: 'btn btn-sm btn-link', 'aria-label': 'Add ' + item.title,
@@ -297,8 +301,8 @@ module.exports = {
                     h('div', { class: 'modal-content' }, [
                         h('div', { class: 'modal-header' }, [
                             h('h5', { class: 'modal-title' }, 'Library'),
-                            !noServers.value ? h('label', { class: 'small' }, [
-                                'Thumbnails ', h('input', { type: 'checkbox', checked: displayImages.value, onChange: (e) => { displayImages.value = e.target.checked } })
+                            !noServers.value ? h('label', { class: 'small', for: 'displayImages' }, [
+                                'Thumbnails ', h('input', { id: 'displayImages', type: 'checkbox', checked: displayImages.value, onChange: (e) => { displayImages.value = e.target.checked } })
                             ]) : null
                         ]),
                         noServers.value ? h('div', { class: 'modal-body text-center' }, [

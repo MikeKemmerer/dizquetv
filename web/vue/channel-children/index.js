@@ -35,8 +35,8 @@ const programConfig = {
             const prog = this.edited
             if (!prog) return
             let error = null
-            if (prog.title === '') error = { title: 'You must set a program title.' }
-            else if (prog.type === 'episode' && prog.showTitle == '') {
+            if (prog.title == null || prog.title === '') error = { title: 'You must set a program title.' }
+            else if (prog.type === 'episode' && (prog.showTitle == null || prog.showTitle === '')) {
                 error = { showTitle: 'You must set a show title when the program type is an episode.' }
             } else if (prog.type === 'episode' && prog.season == null) {
                 error = { season: 'You must set a season number when the program type is an episode.' }
@@ -115,7 +115,7 @@ const flexConfig = {
         finished() {
             if (!this.edited) return
             const duration = this.edited.durationSeconds
-            if (isNaN(duration) || duration < 0) {
+            if (duration === '' || duration == null || !Number.isInteger(Number(duration)) || Number(duration) <= 0) {
                 showError(this, { duration: 'Duration must be a positive integer' }, 30000)
                 return
             }
@@ -141,10 +141,12 @@ const channelRedirect = {
         visible: { type: Boolean, default: false },
         formTitle: { type: String, default: '' },
         program: { type: Object, default: null },
+        dizquetv: { type: Object, required: true },
     },
     emits: ['done'],
     data() {
-        return { edited: null, durationSeconds: null, error: '', errorTimer: null }
+        return { edited: null, durationSeconds: null, error: '', errorTimer: null,
+            options: [], loading: false, loadError: '', loadVersion: 0 }
     },
     watch: {
         program: {
@@ -160,16 +162,54 @@ const channelRedirect = {
                 this.durationSeconds = Math.ceil(this.edited.duration / 1000)
             },
         },
+        visible: {
+            immediate: true,
+            handler(visible) {
+                if (visible) this.refreshChannels()
+                else this.loadVersion++
+            },
+        },
     },
-    beforeUnmount() { clearTimeout(this.errorTimer) },
+    beforeUnmount() { this.loadVersion++; clearTimeout(this.errorTimer) },
     methods: {
+        async refreshChannels() {
+            const version = ++this.loadVersion
+            this.loading = true
+            this.loadError = ''
+            this.options = []
+            try {
+                const numbers = await this.dizquetv.getChannelNumbers()
+                if (!Array.isArray(numbers)) throw new Error('Invalid channel list')
+                const options = await Promise.all(numbers.map(async number => {
+                    let description
+                    try {
+                        description = await this.dizquetv.getChannelDescription(number)
+                    } catch (_) {
+                        description = null
+                    }
+                    return { id: Number(number), description: description && description.name
+                        ? `${number} - ${description.name}` : String(number) }
+                }))
+                if (version !== this.loadVersion) return
+                this.options = options.filter(option => Number.isInteger(option.id) && option.id >= 0)
+                    .sort((a, b) => a.id - b.id)
+            } catch (_) {
+                if (version !== this.loadVersion) return
+                this.loadError = 'Unable to load channels. Please retry.'
+            } finally {
+                if (version === this.loadVersion) this.loading = false
+            }
+        },
         cancel() { this.error = ''; this.$emit('done', null) },
         finished() {
             if (!this.edited) return
             this.error = ''
-            if (typeof this.edited.channel === 'undefined') this.error = 'Please select a channel.'
-            if (this.edited.channel === '' || isNaN(this.edited.channel)) this.error = 'Channel must be a number.'
-            if (isNaN(this.durationSeconds)) this.error = 'Duration must be a number.'
+            if (this.edited.channel == null || this.edited.channel === '' ||
+                !Number.isInteger(Number(this.edited.channel)) || Number(this.edited.channel) < 0) this.error = 'Channel must be a number.'
+            else if (this.loading || this.loadError) this.error = 'Load channels before saving.'
+            else if (!this.options.some(option => option.id === Number(this.edited.channel))) this.error = 'Please select an existing channel.'
+            if (this.durationSeconds === '' || this.durationSeconds == null ||
+                !Number.isFinite(Number(this.durationSeconds)) || Number(this.durationSeconds) <= 0) this.error = 'Duration must be a number.'
             if (this.error) {
                 clearTimeout(this.errorTimer)
                 this.errorTimer = setTimeout(() => { this.error = '' }, 60000)
@@ -186,9 +226,16 @@ const channelRedirect = {
     <div class="modal-header"><h5 class="modal-title">{{ formTitle }}</h5></div>
     <div class="modal-body container">
       <div class="form-group"><label for="redirect-duration">Duration (seconds):</label><input id="redirect-duration" class="form-control" v-model="durationSeconds" type="text"></div>
-      <div class="form-group"><label for="redirect-channel">Redirect to channel:</label><input id="redirect-channel" class="form-control" v-model.number="edited.channel" type="number"></div>
+      <div class="form-group"><label for="redirect-channel">Redirect to channel:</label>
+        <select id="redirect-channel" class="form-control" v-model.number="edited.channel" :disabled="loading || !!loadError">
+          <option :value="undefined">Select a channel</option>
+          <option v-for="option in options" :key="option.id" :value="option.id">{{ option.description }}</option>
+        </select>
+        <span v-if="loading">Loading channels…</span>
+        <span v-if="loadError" class="text-danger">{{ loadError }} <button type="button" @click="refreshChannels">Retry</button></span>
+      </div>
     </div>
-    <div class="modal-footer"><span class="text-danger">{{ error }}</span><button type="button" class="btn btn-sm btn-link" @click="cancel">Cancel</button><button type="button" class="btn btn-sm btn-primary" @click="finished">Save</button></div>
+    <div class="modal-footer"><span class="text-danger">{{ error }}</span><button type="button" class="btn btn-sm btn-link" @click="cancel">Cancel</button><button type="button" class="btn btn-sm btn-primary" :disabled="loading || !!loadError" @click="finished">Save</button></div>
   </div></div>
 </div>`,
 }

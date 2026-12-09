@@ -6,10 +6,13 @@ const getShowData = require('../web/services/get-show-data')();
 const commonProgramTools = require('../web/services/common-program-tools')(getShowData);
 
 function makeHost() {
+    global.Document = global.Document || class Document {};
+    global.ShadowRoot = global.ShadowRoot || class ShadowRoot {};
     const root = { children: [] };
     const renderer = createRenderer({
         createElement: tag => ({
             tag, props: {}, children: [], parent: null, style: {},
+            getRootNode() { return this; },
             addEventListener() {},
             removeEventListener() {},
         }),
@@ -60,10 +63,14 @@ function findButton(root, label, fromEnd = false) {
 async function clickButton(root, label, fromEnd = false) {
     const button = findButton(root, label, fromEnd);
     assert.ok(button, `button "${label}" exists`);
-    button.props.onClick();
+    await button.props.onClick({ stopPropagation() {} });
     await nextTick();
     await Promise.resolve();
     await nextTick();
+}
+
+function findNode(root, predicate) {
+    return descendants(root).find(predicate);
 }
 
 function context(component, overrides = {}) {
@@ -90,6 +97,70 @@ function context(component, overrides = {}) {
         state[name] = method.bind(state);
     });
     return state;
+}
+
+async function testRenderedCollectionRoute(component, collection) {
+    const calls = [];
+    const api = collection === 'filler'
+        ? {
+            getAllFillersInfo: async () => [{ id: 'item-1', name: 'Synthetic Filler', count: 1 }],
+            getFiller: async id => ({ id, name: 'Synthetic Filler', content: [{ title: 'Clip', duration: 60000 }] }),
+            createFiller: async payload => { calls.push(['create', payload]); },
+            updateFiller: async (id, payload) => { calls.push(['update', id, payload]); },
+            getChannelsUsingFiller: async id => { calls.push(['usage', id]); return [{ number: 12, name: 'Test Channel' }]; },
+            deleteFiller: async id => { calls.push(['delete', id]); },
+        }
+        : {
+            getAllShowsInfo: async () => [{ id: 'item-1', name: 'Synthetic Show', count: 1 }],
+            getShow: async id => ({ id, name: 'Synthetic Show', content: [{ title: 'Episode' }] }),
+            createShow: async payload => { calls.push(['create', payload]); },
+            updateShow: async (id, payload) => { calls.push(['update', id, payload]); },
+            deleteShow: async id => { calls.push(['delete', id]); },
+        };
+    const host = makeHost();
+    const app = host.renderer.createApp(component, { dizquetv: api, commonProgramTools });
+    app.mount(host.root);
+    await nextTick();
+    await new Promise(resolve => setImmediate(resolve));
+    await nextTick();
+    const state = app._instance.proxy;
+
+    assert.ok(findNode(host.root, node => node.tag === 'td' && nodeText(node).trim() ===
+        (collection === 'filler' ? 'Synthetic Filler' : 'Synthetic Show')), 'rendered route shows its loaded collection');
+    await clickButton(host.root, collection === 'filler' ? 'Add Filler List' : 'Add Custom Show');
+    assert.strictEqual(state.editorVisible, true, 'Add button opens the collection editor');
+    const nameInput = findNode(host.root, node => node.tag === 'input');
+    assert.ok(nameInput && typeof nameInput.props['onUpdate:modelValue'] === 'function', 'editor name is bound to the route state');
+    nameInput.props['onUpdate:modelValue']('Created from synthetic UI');
+    state.content = [{ title: 'Synthetic clip', duration: 60000, $index: 0 }];
+    await clickButton(host.root, 'Done');
+    assert.deepStrictEqual(calls[0], ['create', {
+        name: 'Created from synthetic UI',
+        content: [{ title: 'Synthetic clip', duration: 60000 }],
+        id: undefined,
+    }], 'the rendered editor uses the existing create API payload shape');
+    assert.strictEqual(state.editorVisible, false);
+
+    const deleteButton = findNode(host.root, node => node.tag === 'button' && node.props.title === 'Delete...');
+    assert.ok(deleteButton, 'collection rows expose a delete action');
+    await deleteButton.props.onClick({ stopPropagation() {} });
+    await nextTick();
+    assert.ok(state.deletingItem, 'delete action opens a confirmation dialog');
+    if (collection === 'filler') {
+        assert.deepStrictEqual(calls.find(call => call[0] === 'usage'), ['usage', 'item-1']);
+        assert.ok(nodeText(host.root).includes('12 - Test Channel'), 'filler delete confirmation lists channels in use');
+    } else {
+        assert.strictEqual(calls.some(call => call[0] === 'usage'), false, 'custom-show deletion does not call filler usage APIs');
+        assert.ok(nodeText(host.root).includes("This will NOT delete the show's programs"), 'custom-show confirmation preserves its channel warning');
+    }
+    await clickButton(host.root, 'Cancel');
+    assert.strictEqual(calls.some(call => call[0] === 'delete'), false, 'canceling the rendered confirmation does not delete');
+    await deleteButton.props.onClick({ stopPropagation() {} });
+    await nextTick();
+    await clickButton(host.root, collection === 'filler' ? 'Delete Filler List' : 'Delete Custom Show');
+    assert.deepStrictEqual(calls.find(call => call[0] === 'delete'), ['delete', 'item-1']);
+
+    app.unmount();
 }
 
 async function run() {
@@ -225,6 +296,8 @@ async function run() {
 
     assert.ok(FillerRoute.template.includes('name="plex-browser"'));
     assert.ok(CustomShowsRoute.template.includes('v-bind="plexBrowserSlotProps()"'));
+    await testRenderedCollectionRoute(FillerRoute, 'filler');
+    await testRenderedCollectionRoute(CustomShowsRoute, 'show');
 
     const plexApi = {
         getLibrary: async () => [{

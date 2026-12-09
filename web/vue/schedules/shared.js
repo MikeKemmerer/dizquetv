@@ -23,8 +23,7 @@ const durationOptions = [
 ];
 const cooldownOptions = [
     option(0, 'No cooldown'), option(MINUTE, '1 Minute'), ...durationOptions,
-    // The legacy editor assigns the "2 Days" option the same value as "1 Day".
-    option(DAY, '2 Days'), option(3 * DAY + 12 * HOUR, '3.5 Days'), option(WEEK, '1 Week'),
+    option(2 * DAY, '2 Days'), option(3 * DAY + 12 * HOUR, '3.5 Days'), option(WEEK, '1 Week'),
 ];
 
 function clone(value) {
@@ -99,9 +98,13 @@ function makeBase(random) {
                 this.hadBackup = backup !== undefined;
                 this.error = null;
                 this.badTimes = false;
+                if (!random) {
+                    this.editedTime = null;
+                    this.addedTime = null;
+                }
                 if (this.hadBackup) {
                     this.schedule = restore(backup, this.showOptions, random);
-                    if (random) this.refreshSlots();
+                    this.refreshSlots();
                 }
                 this.visible = true;
                 if (instant) return this.finished(false, true);
@@ -136,7 +139,10 @@ function makeBase(random) {
                     this.loading = false;
                 }
             },
-            deleteSlot(index) { this.schedule.slots.splice(index, 1); },
+            deleteSlot(index) {
+                this.schedule.slots.splice(index, 1);
+                this.refreshSlots();
+            },
             canShowSlot(slot) { return slot.showId !== 'flex.' && !slot.showId.startsWith('redirect.'); },
             disableCreateLineup() {
                 const days = this.schedule.maxDays;

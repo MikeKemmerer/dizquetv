@@ -115,6 +115,11 @@ async function run() {
     flex.vm.edited.durationSeconds = Number.NaN
     flex.vm.finished()
     assert.strictEqual(flex.results.length, 0, 'non-numeric Flex durations do not save')
+    for (const invalid of ['', 0, 1.5, Infinity]) {
+        flex.vm.edited.durationSeconds = invalid
+        flex.vm.finished()
+        assert.strictEqual(flex.results.length, 0)
+    }
     flex.vm.edited.durationSeconds = 45
     flex.vm.finished()
     assert.deepStrictEqual(flex.results[0], { durationSeconds: 45, customField: 'preserve' })
@@ -124,7 +129,13 @@ async function run() {
     assert.strictEqual(canceledFlex.results[0], null)
 
     const redirectInput = { type: 'redirect', channel: 7, duration: 15001, customField: true }
-    const redirect = await mount(channelRedirect, { visible: true, formTitle: 'Edit Redirect', program: redirectInput })
+    const channelApi = {
+        getChannelNumbers: async () => [9, 7],
+        getChannelDescription: async number => ({ name: `Synthetic ${number}` }),
+    }
+    const redirect = await mount(channelRedirect, { visible: true, formTitle: 'Edit Redirect', program: redirectInput, dizquetv: channelApi })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.deepStrictEqual(redirect.vm.options.map(option => option.id), [7, 9])
     assert.strictEqual(redirect.vm.durationSeconds, 16, 'redirect seconds are rounded up from milliseconds')
     redirect.vm.edited.channel = undefined
     redirect.vm.finished()
@@ -135,13 +146,53 @@ async function run() {
     redirect.vm.finished()
     assert.strictEqual(redirect.results.length, 0)
     assert.strictEqual(redirect.vm.error, 'Duration must be a number.')
+    redirect.vm.durationSeconds = -1
+    redirect.vm.finished()
+    assert.strictEqual(redirect.results.length, 0)
     redirect.vm.durationSeconds = '25'
+    redirect.vm.edited.channel = 1234
+    redirect.vm.finished()
+    assert.strictEqual(redirect.results.length, 0)
+    assert.strictEqual(redirect.vm.error, 'Please select an existing channel.')
+    redirect.vm.edited.channel = 9
     redirect.vm.finished()
     assert.deepStrictEqual(redirect.results[0], { type: 'redirect', channel: 9, duration: 25000, customField: true })
     assert.deepStrictEqual(redirectInput, { type: 'redirect', channel: 7, duration: 15001, customField: true })
-    const canceledRedirect = await mount(channelRedirect, { visible: true, program: redirectInput })
+    const canceledRedirect = await mount(channelRedirect, { visible: true, program: redirectInput, dizquetv: channelApi })
     canceledRedirect.vm.cancel()
     assert.strictEqual(canceledRedirect.results[0], null)
+    let fail = true
+    const retriedRedirect = await mount(channelRedirect, {
+        visible: true, program: redirectInput,
+        dizquetv: {
+            getChannelNumbers: async () => { if (fail) throw new Error('Synthetic error'); return [7] },
+            getChannelDescription: async () => { throw new Error('Description unavailable') },
+        },
+    })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert(retriedRedirect.vm.loadError)
+    retriedRedirect.vm.finished()
+    assert.strictEqual(retriedRedirect.results.length, 0)
+    fail = false
+    await retriedRedirect.vm.refreshChannels()
+    assert.strictEqual(retriedRedirect.vm.loadError, '')
+    assert.strictEqual(retriedRedirect.vm.options[0].description, '7')
+    retriedRedirect.vm.finished()
+    assert.strictEqual(retriedRedirect.results[0].channel, 7)
+    let resolveLoading
+    const loadingRedirect = await mount(channelRedirect, {
+        visible: true, program: redirectInput,
+        dizquetv: {
+            getChannelNumbers: () => new Promise(resolve => { resolveLoading = resolve }),
+            getChannelDescription: async () => ({ name: 'Synthetic' }),
+        },
+    })
+    loadingRedirect.vm.finished()
+    assert.strictEqual(loadingRedirect.results.length, 0)
+    resolveLoading([7])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    loadingRedirect.vm.finished()
+    assert.strictEqual(loadingRedirect.results[0].channel, 7)
 
     const frequencyInput = [
         { name: 'tv.synthetic', displayName: 'Synthetic show', weight: 5, customField: 1 },
@@ -187,6 +238,8 @@ async function run() {
     renderer.render(null, canceledFlex.root)
     renderer.render(null, redirect.root)
     renderer.render(null, canceledRedirect.root)
+    renderer.render(null, retriedRedirect.root)
+    renderer.render(null, loadingRedirect.root)
     renderer.render(null, frequencies.root)
     renderer.render(null, appliedFrequencies.root)
     renderer.render(null, shows.root)

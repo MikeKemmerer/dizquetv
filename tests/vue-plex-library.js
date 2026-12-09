@@ -89,6 +89,9 @@ async function run() {
     await settle()
     assert.strictEqual(calls[0][2], true)
     assert(text(root).includes('Film (2000)'))
+    assert(find(root, (x) => x.props.class === 'list-group-item list-group-item-secondary' && text(x).includes('Collection')))
+    assert(find(root, (x) => x.props.class === 'list-group-item list-group-item-video' && text(x).includes('Film')))
+    assert(find(root, (x) => x.props.class === 'fa fa-plus-circle btn'))
     browse(root, 'Collection').props.onClick()
     await settle()
     assert(text(root).includes('Series - Season 1'))
@@ -99,6 +102,7 @@ async function run() {
     const thumbnailToggle = find(root, (x) => x.type === 'input' && x.props.type === 'checkbox')
     thumbnailToggle.props.onChange({ target: { checked: true } })
     await vue.nextTick()
+    assert(find(root, (x) => x.props.class === 'flex-container library-item-hover w_images'))
     assert(find(root, (x) => x.type === 'img' && x.props.src === 'episode.jpg' && x.props.loading === 'lazy'))
     button(root, 'Add TV').props.onClick()
     await settle()
@@ -189,7 +193,255 @@ async function run() {
     await testScrollingAndDragging()
     await testCancelledLoadIsolation()
     await testBulkSelection()
+    await testMetadataAndOrdering()
+    await testSourceAndErrors()
+    await testExternalHide()
+    await testSelectionFailureAndLimit()
+    await testQueuedSourceSwitch()
     console.log('Vue Plex library checks passed')
+}
+
+async function testQueuedSourceSwitch() {
+    const root = node('root')
+    const held = deferred()
+    const completed = []
+    const app = renderer.createApp(PlexLibrary, {
+        visible: true,
+        plex: {
+            getLibrary: async (server) => [{ key: server.name, type: 'show', title: server.name + ' Library' }],
+            getPlaylists: async () => [],
+            getNested: async (server, item) => {
+                if (item.key === server.name) return [{ key: 'show', type: 'show', title: server.name + ' Show' }]
+                return server.name === 'First' ? held.promise : [{ key: 'second', type: 'movie', title: 'Second Movie' }]
+            }
+        },
+        dizquetv: { getPlexServers: async () => [{ name: 'First' }, { name: 'Second' }] },
+        commonProgramTools: { getProgramDisplayTitle: (item) => item.title },
+        onFinish: (items) => completed.push(items)
+    })
+    app.mount(root)
+    await settle()
+    browse(root, 'First Library').props.onClick()
+    await settle()
+    button(root, 'Add First Show').props.onClick()
+    await settle()
+    find(root, (x) => x.type === 'select' && x.props.id === 'source-selector').props.onChange({ target: { value: '1' } })
+    await settle()
+    browse(root, 'Second Library').props.onClick()
+    await settle()
+    button(root, 'Add Second Show').props.onClick()
+    held.resolve([{ key: 'first', type: 'movie', title: 'First Movie' }])
+    await settle()
+    button(root, 'Done').props.onClick()
+    assert.deepStrictEqual(completed[0].map((item) => [item.title, item.serverKey]), [
+        ['First Movie', 'First'], ['Second Movie', 'Second']
+    ])
+    app.unmount()
+}
+
+async function testSelectionFailureAndLimit() {
+    const root = node('root')
+    const completed = []
+    let fail = true
+    const app = renderer.createApp(PlexLibrary, {
+        visible: true, limit: 1,
+        plex: {
+            getLibrary: async () => [{ key: 'library', type: 'show', title: 'Library' }],
+            getPlaylists: async () => [],
+            getNested: async (server, item) => {
+                if (item.key === 'library') return [{ key: 'show', type: 'show', title: 'Show' }]
+                if (fail) throw new Error('synthetic failure')
+                return [{ key: 'movie', type: 'movie', title: 'Movie' }]
+            }
+        },
+        dizquetv: { getPlexServers: async () => [{ name: 'Synthetic' }] },
+        commonProgramTools: { getProgramDisplayTitle: (item) => item.title },
+        onFinish: (items, position) => completed.push([items, position])
+    })
+    app.mount(root)
+    await settle()
+    browse(root, 'Library').props.onClick()
+    await settle()
+    button(root, 'Add Show').props.onClick()
+    await settle()
+    assert(text(root).includes('Unable to add selected content.'))
+    assert(!button(root, 'Done').props.disabled)
+    fail = false
+    button(root, 'Add Show').props.onClick()
+    button(root, 'Add Show').props.onClick()
+    await settle()
+    button(root, 'Done').props.onClick()
+    await vue.nextTick()
+    assert(text(root).includes('Please select only one clip.'))
+    assert.strictEqual(completed.length, 0)
+    all(root, (x) => x.props['aria-label'] === 'Remove')[0].props.onClick()
+    button(root, 'Done').props.onClick()
+    assert.deepStrictEqual(completed[0][0].map((item) => item.title), ['Movie'])
+    assert.strictEqual(completed[0][1], 'end')
+    app.unmount()
+}
+
+async function testMetadataAndOrdering() {
+    const root = node('root')
+    const completed = []
+    const server = { name: 'Synthetic', accessToken: 'synthetic-token' }
+    const artwork = 'http://synthetic.invalid/art?X-Plex-Token=synthetic-token'
+    const calls = []
+    const movie = { key: 'movie', type: 'movie', title: 'Movie', year: 2001, icon: artwork, server, file: '/synthetic/movie', plexFile: '/library/movie', duration: 123, summary: 'Summary' }
+    const episode = { key: 'episode', type: 'episode', title: 'Episode', showTitle: 'Show', season: 2, episode: 3, icon: artwork, episodeIcon: artwork, seasonIcon: artwork, showIcon: artwork, server, ratingKey: '42' }
+    const track = { key: 'track', type: 'track', title: 'Track', server, showTitle: 'Album', episode: 1, durationStr: '00:01' }
+    const nested = {
+        library: [
+            { key: 'genre', type: 'genre', title: 'Genre' },
+            { key: 'movies', type: 'collection', collectionType: 'movie', title: 'Movies' },
+            { key: 'shows', type: 'collection', collectionType: 'show', title: 'Shows' },
+            movie, { key: 'show', type: 'show', title: 'Show' },
+            { key: 'artist', type: 'artist', title: 'Artist' }
+        ],
+        movies: [movie],
+        shows: [{ key: 'show', type: 'show', title: 'Show' }],
+        show: [{ key: 'season', type: 'season', title: 'Season 2' }],
+        season: [episode],
+        artist: [{ key: 'album', type: 'album', title: 'Album' }],
+        album: [track],
+        playlist: [track, movie, episode]
+    }
+    const app = renderer.createApp(PlexLibrary, {
+        visible: true,
+        plex: {
+            getLibrary: async () => [{ key: 'library', type: 'show', title: 'Library', icon: artwork }],
+            getPlaylists: async () => [{ key: 'playlist', title: 'Playlist', icon: artwork }],
+            getNested: async (s, item, library, errors) => {
+                calls.push([s.name, item.key, library])
+                if (item.key === 'album') errors.push('Synthetic track warning')
+                return nested[item.key].map((x) => ({ ...x }))
+            }
+        },
+        dizquetv: { getPlexServers: async () => [server] },
+        commonProgramTools: { getProgramDisplayTitle: (item) => item.title },
+        onFinish: (items) => completed.push(items)
+    })
+    app.mount(root)
+    await settle()
+    browse(root, 'Library').props.onClick()
+    await settle()
+    browse(root, 'Shows').props.onClick()
+    await settle()
+    assert(text(root).includes('Show - Season 2'))
+    assert(calls.some((call) => call[1] === 'show' && call[2] === false))
+    button(root, 'Add Library').props.onClick()
+    await settle()
+    assert.deepStrictEqual(calls.filter((call) => call[1] === 'library'), [['Synthetic', 'library', true]])
+    assert(!calls.some((call) => call[1] === 'genre' || call[1] === 'movies'))
+    assert(text(root).includes('Synthetic track warning'))
+    browse(root, 'Playlists').props.onClick()
+    await settle()
+    button(root, 'Add Playlist').props.onClick()
+    await settle()
+    button(root, 'Done').props.onClick()
+    assert.deepStrictEqual(completed[0].map((item) => item.title), ['Movie', 'Episode', 'Track', 'Track', 'Movie', 'Episode'])
+    assert(completed[0].every((item) => item.serverKey === 'Synthetic' && !('server' in item)))
+    assert.strictEqual(completed[0][0].icon, artwork)
+    assert.strictEqual(completed[0][0].file, '/synthetic/movie')
+    assert.strictEqual(completed[0][0].plexFile, '/library/movie')
+    assert.strictEqual(completed[0][0].summary, 'Summary')
+    assert.strictEqual(completed[0][1].episodeIcon, artwork)
+    assert.strictEqual(completed[0][1].seasonIcon, artwork)
+    assert.strictEqual(completed[0][1].showIcon, artwork)
+    assert.strictEqual(completed[0][1].ratingKey, '42')
+    assert.strictEqual(movie.server, server, 'selection must not mutate service data')
+    app.unmount()
+}
+
+async function testSourceAndErrors() {
+    const root = node('root')
+    const slow = deferred()
+    const servers = [{ name: 'First' }, { name: 'Second' }]
+    let firstLoads = 0
+    let failBrowse = true
+    const app = renderer.createApp(PlexLibrary, {
+        visible: true,
+        plex: {
+            getLibrary: async (server) => {
+                if (server.name === 'First' && ++firstLoads === 1) return slow.promise
+                return [{ key: server.name, title: server.name + ' Library', type: 'movie' }]
+            },
+            getPlaylists: async () => [],
+            getNested: async (server, item) => {
+                if (failBrowse) throw new Error('synthetic failure')
+                return [{ key: 'movie', title: server.name + ' Movie', type: 'movie' }]
+            }
+        },
+        dizquetv: {
+            getPlexServers: async () => servers,
+            getAllShowsInfo: async () => { throw new Error('synthetic failure') }
+        },
+        commonProgramTools: { getProgramDisplayTitle: (item) => item.title }
+    })
+    app.mount(root)
+    await settle()
+    const source = find(root, (x) => x.type === 'select' && x.props.id === 'source-selector')
+    source.props.onChange({ target: { value: '1' } })
+    await settle()
+    assert(text(root).includes('Second Library'))
+    slow.resolve([{ key: 'old', title: 'Stale Library', type: 'movie' }])
+    await settle()
+    assert(!text(root).includes('Stale Library'))
+    browse(root, 'Second Library').props.onClick()
+    await settle()
+    assert(text(root).includes('Unable to browse item: Second Library'))
+    failBrowse = false
+    browse(root, 'Second Library').props.onClick()
+    await settle()
+    assert(text(root).includes('Second Movie'))
+    source.props.onChange({ target: { value: '2' } })
+    await settle()
+    assert(text(root).includes('Unable to load source.'))
+    app.unmount()
+}
+
+async function testExternalHide() {
+    const root = node('root')
+    const first = deferred()
+    const second = deferred()
+    const visible = vue.ref(true)
+    let calls = 0
+    const completed = []
+    const props = {
+        plex: {
+            getLibrary: async () => [{ key: 'library', type: 'show', title: 'Library' }],
+            getPlaylists: async () => [],
+            getNested: async (server, item) => item.key === 'library'
+                ? [{ key: 'show', type: 'show', title: 'Show' }]
+                : (++calls === 1 ? first.promise : second.promise)
+        },
+        dizquetv: { getPlexServers: async () => [{ name: 'Synthetic' }] },
+        commonProgramTools: { getProgramDisplayTitle: (item) => item.title },
+        onFinish: (items) => completed.push(items)
+    }
+    const app = renderer.createApp({ setup: () => () => vue.h(PlexLibrary, { ...props, visible: visible.value }) })
+    app.mount(root)
+    await settle()
+    browse(root, 'Library').props.onClick()
+    await settle()
+    button(root, 'Add Show').props.onClick()
+    await settle()
+    visible.value = false
+    await vue.nextTick()
+    visible.value = true
+    await vue.nextTick()
+    button(root, 'Add Show').props.onClick()
+    await settle()
+    assert.strictEqual(calls, 2)
+    first.resolve([{ key: 'old', type: 'movie', title: 'Old' }])
+    await settle()
+    assert(button(root, 'Done').props.disabled)
+    assert(!text(root).includes('Old'))
+    second.resolve([{ key: 'new', type: 'movie', title: 'New' }])
+    await settle()
+    button(root, 'Done').props.onClick()
+    assert.deepStrictEqual(completed[0].map((item) => item.title), ['New'])
+    app.unmount()
 }
 
 async function testCancelledLoadIsolation() {

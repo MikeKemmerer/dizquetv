@@ -1,17 +1,80 @@
 const assert = require('assert');
+const vue = require('vue');
+const originalDocument = global.Document;
+const originalShadowRoot = global.ShadowRoot;
+global.Document = class Document {};
+global.ShadowRoot = class ShadowRoot {};
 const {
-    PlexSettings, FfmpegSettings, XmltvSettings, HdhrSettings
+    PlexSettings, FfmpegSettings, XmltvSettings, HdhrSettings,
+    createSettingsPage, mountSettingsPage
 } = require('./index');
+
+function node(type, text = '') {
+    return {
+        type,
+        text,
+        children: [],
+        parent: null,
+        props: {},
+        options: [],
+        addEventListener() {},
+        removeEventListener() {},
+        getRootNode() { return this; }
+    };
+}
+
+const renderer = vue.createRenderer({
+    createElement: type => node(type),
+    createText: text => node('#text', text),
+    createComment: text => node('#comment', text),
+    setText: (item, text) => { item.text = text; },
+    setElementText: (item, text) => { item.text = text; item.children = []; },
+    parentNode: item => item.parent,
+    nextSibling: item => {
+        if (!item.parent) return null;
+        const siblings = item.parent.children;
+        return siblings[siblings.indexOf(item) + 1] || null;
+    },
+    insert: (item, parent, anchor) => {
+        if (item.parent) {
+            const siblings = item.parent.children;
+            siblings.splice(siblings.indexOf(item), 1);
+        }
+        item.parent = parent;
+        const index = anchor ? parent.children.indexOf(anchor) : -1;
+        parent.children.splice(index < 0 ? parent.children.length : index, 0, item);
+    },
+    remove: item => {
+        if (item.parent) item.parent.children.splice(item.parent.children.indexOf(item), 1);
+        item.parent = null;
+    },
+    patchProp: (item, key, oldValue, value) => { item.props[key] = value; }
+});
+
+function findNode(item, predicate) {
+    if (predicate(item)) return item;
+    for (const child of item.children) {
+        const match = findNode(child, predicate);
+        if (match) return match;
+    }
+    return null;
+}
 
 async function run() {
     assert.deepStrictEqual(
         Object.keys(require('./index')).sort(),
-        ['FfmpegSettings', 'HdhrSettings', 'PlexSettings', 'XmltvSettings'].sort()
+        ['FfmpegSettings', 'HdhrSettings', 'PlexSettings', 'XmltvSettings', 'createSettingsPage', 'mountSettingsPage'].sort()
     );
+    assert.throws(() => createSettingsPage(), /requires a dizquetv client/);
+    assert.throws(() => mountSettingsPage(null, {}), /requires a mount target/);
 
     const updated = { ok: true };
     const apiCalls = [];
     const settingsApi = {
+        getXmltvSettings: async () => ({ file: '/fixture.xml', cache: 24, refresh: 12 }),
+        getFfmpegSettings: async () => ({ enableFFMPEGTranscoding: true }),
+        getHdhrSettings: async () => ({ tunerCount: 2 }),
+        getPlexSettings: async () => ({ streamPath: 'plex' }),
         updateFfmpegSettings: async value => { apiCalls.push(['ffmpeg-update', value]); return updated; },
         resetFfmpegSettings: async value => { apiCalls.push(['ffmpeg-reset', value]); return updated; },
         updateXmltvSettings: async value => { apiCalls.push(['xmltv-update', value]); return updated; },
@@ -24,6 +87,50 @@ async function run() {
         updatePlexSettings: async value => value,
         resetPlexSettings: async value => value
     };
+
+    const localeListeners = {};
+    let localePrefix = 'translated';
+    const localeEvents = {
+        on: (event, callback) => { localeListeners[event] = callback; },
+        off: (event, callback) => {
+            if (localeListeners[event] === callback) delete localeListeners[event];
+        },
+        t: key => `${localePrefix}:${key}`
+    };
+    let resolutionOptionsRead = false;
+    const mountTarget = node('root');
+    const settingsApp = renderer.createApp(createSettingsPage({
+        dizquetv: settingsApi,
+        plex: { check: async () => 1 },
+        initialTab: 'unknown',
+        getResolutionOptions: () => {
+            resolutionOptionsRead = true;
+            return [{ id: 'fixture', description: 'Fixture' }];
+        },
+        i18next: localeEvents
+    }));
+    settingsApp.mount(mountTarget);
+    assert(findNode(mountTarget, item => item.type === 'button' && item.text === 'XMLTV'));
+    assert(findNode(mountTarget, item => item.type === '#text' && item.text.trim() === 'translated:settings_xmltv.title'));
+    assert.strictEqual(typeof localeListeners.languageChanged, 'function');
+    localePrefix = 'updated';
+    localeListeners.languageChanged();
+    await vue.nextTick();
+    assert(findNode(mountTarget, item => item.type === '#text' && item.text.trim() === 'updated:settings_xmltv.title'));
+    findNode(mountTarget, item => item.type === 'button' && item.text === 'FFMPEG').props.onClick();
+    await vue.nextTick();
+    await Promise.resolve();
+    await vue.nextTick();
+    assert(findNode(mountTarget, item => item.type === '#text' && item.text.trim() === 'FFMPEG Settings'));
+    assert.strictEqual(resolutionOptionsRead, true);
+    assert(findNode(mountTarget, item => item.type === 'option' && item.text === 'Fixture'));
+    assert.strictEqual(apiCalls.some(call => call[0] === 'ffmpeg-update'), false);
+    settingsApp.unmount();
+    assert.deepStrictEqual(localeListeners, {});
+    if (typeof originalDocument === 'undefined') delete global.Document;
+    else global.Document = originalDocument;
+    if (typeof originalShadowRoot === 'undefined') delete global.ShadowRoot;
+    else global.ShadowRoot = originalShadowRoot;
 
     const ffmpegSettings = { enableFFMPEGTranscoding: false };
     const legacyResolutions = require('../../services/resolution-options')().get();

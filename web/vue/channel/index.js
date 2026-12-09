@@ -39,12 +39,12 @@ const CHANNEL_CHILD_CONTRACT = Object.freeze({
         done: 'done(showIds | null)',
     },
     plexLibrary: {
-        props: ['limit', 'height', 'visible', 'positionChoice'],
+        props: ['plex', 'dizquetv', 'commonProgramTools', 'limit', 'height', 'visible', 'positionChoice'],
         emits: ['finish'],
         finish: 'finish(programs, insertPoint)',
     },
     channelRedirect: {
-        props: ['visible', 'formTitle', 'program'],
+        props: ['visible', 'formTitle', 'program', 'dizquetv'],
         emits: ['done'],
         done: 'done(program | null)',
     },
@@ -62,6 +62,7 @@ const CHANNEL_CHILD_CONTRACT = Object.freeze({
 
 const CHANNEL_CONFIG_DEPENDENCIES = Object.freeze({
     dizquetv: 'API client with channel, filler, ffmpeg-settings, and image-upload methods used by the editor.',
+    plex: 'Plex API client passed to the injected library component.',
     getShowData: 'Program metadata classifier; required to preserve show-specific sorting and frequency tools.',
     commonProgramTools: 'Shared program ordering/deduplication/shuffle helpers used by programming tools.',
     childComponents: 'Optional injected Vue ports keyed by CHANNEL_CHILD_CONTRACT; schedule ports use linker/startDialog.',
@@ -108,8 +109,8 @@ function makeDefaultChannel(channels, baseUrl, now = new Date()) {
     channel.startTime.setMilliseconds(0)
     channel.startTime.setSeconds(0)
     channel.startTime.setMinutes(channel.startTime.getMinutes() < 30 ? 0 : 30)
-    const sorted = (channels || []).filter(c => Number.isFinite(Number(c.number)))
-    channel.number = sorted.length ? Number(sorted[sorted.length - 1].number) + 1 : 1
+    const numbers = (channels || []).map(c => Number(c.number)).filter(Number.isFinite)
+    channel.number = numbers.length ? Math.max(...numbers) + 1 : 1
     channel.name = `Channel ${channel.number}`
     return channel
 }
@@ -159,36 +160,8 @@ function normalizeChannel(source, channels, baseUrl, now = new Date()) {
     channel.startTime = channel.startTime instanceof Date
         ? new Date(channel.startTime)
         : new Date(channel.startTime)
-    if (Number.isNaN(channel.startTime.getTime())) channel.startTime = new Date(now)
 
-    // Match the legacy editor's paused on-demand anchor handling and rotate the
-    // cycle to the currently playing program without changing its sequence.
-    let originalStart = channel.startTime.getTime()
-    if (channel.onDemand.isOnDemand && channel.onDemand.paused) {
-        originalStart = now.getTime() - Number(channel.onDemand.playedOffset || 0)
-        const modulo = Number(channel.onDemand.modulo)
-        const firstModulo = Number(channel.onDemand.firstProgramModulo)
-        if (modulo > 0 && Number.isFinite(firstModulo)) {
-            const remainder = originalStart % modulo
-            originalStart += remainder < firstModulo
-                ? firstModulo - remainder
-                : remainder > firstModulo ? modulo - (remainder - firstModulo) : 0
-        }
-    }
-    const total = channel.programs.reduce((sum, program) => sum + Number(program.duration || 0), 0)
-    if (total > 0) {
-        const elapsed = ((now.getTime() - originalStart) % total + total) % total
-        let accumulated = 0
-        let index = 0
-        for (; index < channel.programs.length; index++) {
-            const duration = Number(channel.programs[index].duration || 0)
-            if (accumulated + duration > elapsed) break
-            accumulated += duration
-        }
-        if (index >= channel.programs.length) index = 0
-        channel.programs = channel.programs.slice(index).concat(channel.programs.slice(0, index))
-        channel.startTime = new Date(now.getTime() - (elapsed - accumulated))
-    }
+    // Keep the stored anchor and order intact until the user edits them.
     return { channel, isNew, originalNumber }
 }
 
@@ -224,8 +197,9 @@ function findCurrentProgramIndex(viewport) {
 function getProgramWindow(scrollTop, viewportHeight, programCount, rowHeight = 24, overscan = 5) {
     const height = Number.isFinite(rowHeight) && rowHeight > 0 ? rowHeight : 24
     const count = Math.max(0, Number(programCount) || 0)
-    const start = Math.max(0, Math.floor(Math.max(0, Number(scrollTop) || 0) / height) - overscan)
     const visibleCount = Math.ceil(Math.max(0, Number(viewportHeight) || 0) / height) + 2 * overscan
+    const start = Math.min(Math.max(0, count - Math.max(visibleCount, 2 * overscan + 1)),
+        Math.max(0, Math.floor(Math.max(0, Number(scrollTop) || 0) / height) - overscan))
     const end = Math.min(count, start + Math.max(visibleCount, 2 * overscan + 1))
     return {
         start,
@@ -332,7 +306,7 @@ function validateChannel(channel, channels, isNew, originalNumber, now = new Dat
     } else if (!/^(([1-9][0-9]*)|(0))$/.test(numberText) || number < 0 || number > MAX_CHANNEL_NUMBER) {
         errors.number = 'Invalid channel number.'
     } else if (channel.name == null || channel.name === '') errors.name = 'Enter a channel name.'
-    else if (channel.icon !== '' && !validURL(channel.icon)) errors.icon = 'Please enter a valid image URL. Or leave blank.'
+    else if (channel.icon != null && channel.icon !== '' && !validURL(channel.icon)) errors.icon = 'Please enter a valid image URL. Or leave blank.'
     else if (channel.overlayIcon && !validURL(channel.icon)) errors.icon = 'Please enter a valid image URL. Cant overlay an invalid image.'
     else if (Number.isNaN(startTime.getTime()) || startTime > now) {
         errors.startTime = 'Start time must not be set in the future.'
@@ -391,6 +365,7 @@ module.exports = {
         channel: { type: Object, default: null },
         onDone: { type: Function, required: true },
         dizquetv: { type: Object, required: true },
+        plex: { type: Object, default: null },
         resolutionOptions: { type: Object, default: null },
         getShowData: { type: Function, default: null },
         commonProgramTools: { type: Object, default: null },
@@ -455,7 +430,6 @@ module.exports = {
         const programListHeight = ref(30)
         const endTime = ref(new Date())
         const hasFlex = ref(false)
-        const showRotatedNote = ref(false)
         const timeSlots = ref(null)
         const randomSlots = ref(null)
         const timeSlotsApi = ref(null)
@@ -470,7 +444,6 @@ module.exports = {
             endTime.value = summary.endTime
             hasFlex.value = summary.hasFlex
             libraryLimit.value = Math.max(0, sizeLimit.value - channel.programs.length)
-            showRotatedNote.value = false
         }
         refreshDuration()
         watch(() => channel.startTime, refreshDuration)
@@ -536,7 +509,7 @@ module.exports = {
                 redirectTitle.value = 'Edit Redirect'
                 selectedRedirect.value = clone(program)
             } else if (program.isOffline) {
-                selectedOffline.value = { durationSeconds: Math.round((program.duration + 500) / 1000) }
+                selectedOffline.value = { durationSeconds: Math.ceil(program.duration / 1000) }
             } else {
                 selectedPrograms.value = clone(program)
             }
@@ -552,7 +525,7 @@ module.exports = {
             refreshDuration()
         }
         function importPrograms(programs, insertPoint = 'end') {
-            const imported = clone(Array.isArray(programs) ? programs : [])
+            const imported = clone(Array.isArray(programs) ? programs.slice(0, libraryLimit.value) : [])
             imported.forEach(program => { delete program.commercials })
             if (insertPoint === 'start') channel.programs.unshift(...imported)
             else if (insertPoint === 'current') channel.programs.splice(currentStartIndex.value, 0, ...imported)
@@ -578,8 +551,10 @@ module.exports = {
             libraryVisible.value = true
         }
         function importFallback(programs) {
-            channel.fallback = clone((programs || []).slice(0, 1))
-            if (channel.fallback[0]) channel.fallback[0].commercials = []
+            if (Array.isArray(programs) && programs.length) {
+                channel.fallback = clone(programs.slice(0, 1))
+                channel.fallback[0].commercials = []
+            }
             fallbackVisible.value = false
         }
         function reorderFallback(from, to) {
@@ -588,6 +563,11 @@ module.exports = {
         }
         function mutatePrograms(action) {
             const tools = props.commonProgramTools
+            if (action === 'wipe') {
+                channel.programs = []
+                refreshDuration()
+                return
+            }
             if (!tools) return
             const current = channel.programs
             const offline = current.filter(program => program.isOffline && program.type !== 'redirect')
@@ -613,6 +593,10 @@ module.exports = {
             }
         }
         function removeShows(showIds) {
+            if (showIds === null) {
+                showRemover.value = false
+                return
+            }
             const removed = new Set(showIds || [])
             channel.programs = channel.programs.filter(program => {
                 const data = resolveShowInfo(program, props.getShowData)
@@ -686,6 +670,7 @@ module.exports = {
             refreshDuration()
         }
         function blockShuffle(blockCount, randomize) {
+            if (typeof props.getShowData !== 'function') return
             const shows = new Map()
             const movies = []
             channel.programs.forEach(program => {
@@ -699,18 +684,30 @@ module.exports = {
             })
             const keys = Array.from(shows.keys())
             const result = []
+            let index = 0
             while (keys.length) {
-                let index = randomize ? Math.floor(Math.random() * keys.length) : 0
-                const key = keys.splice(index, 1)[0]
-                result.push(...shows.get(key).splice(0, Math.max(1, Number(blockCount) || 1)))
+                const key = keys[index]
+                const group = shows.get(key)
+                result.push(...group.splice(0, Math.max(1, Math.floor(Number(blockCount) || 1))))
+                if (!group.length) keys.splice(index, 1)
+                else if (!randomize) index++
+                if (keys.length) {
+                    if (randomize) {
+                        const next = Math.floor(Math.random() * (keys.length - (group.length && keys.length > 1 ? 1 : 0)))
+                        index = group.length && keys.length > 1 && next >= index ? next + 1 : next
+                    } else index %= keys.length
+                }
             }
             channel.programs = result.concat(movies)
             refreshDuration()
         }
         function equalizeShows(weights = {}) {
-            if (props.commonProgramTools) channel.programs = props.commonProgramTools.removeDuplicates(channel.programs)
+            if (typeof props.getShowData !== 'function') return
+            const source = props.commonProgramTools
+                ? props.commonProgramTools.removeDuplicates(channel.programs.map(clone))
+                : channel.programs
             const groups = new Map()
-            channel.programs.forEach(program => {
+            source.forEach(program => {
                 if (program.isOffline && program.type !== 'redirect') return
                 const info = resolveShowInfo(program, props.getShowData)
                 const id = info.hasShow ? info.showId : 'movie.'
@@ -721,20 +718,29 @@ module.exports = {
             })
             let maximum = 0
             groups.forEach((group, id) => {
-                group.total = Math.ceil(group.total / (Number(weights[id]) || 3))
+                group.total = Math.max(1, Math.ceil(group.total / (Number(weights[id]) || 3)))
                 maximum = Math.max(maximum, group.total)
             })
             const factor = Array.from(groups.values()).every(group => Math.floor(maximum * 2 / group.total) % 2 === 0) ? 1 : 2
             const result = []
+            let tooLarge = false
             groups.forEach(group => {
                 const copies = Math.max(1, Math.floor(maximum * factor / group.total))
+                if (copies * group.programs.length + result.length > sizeLimit.value) {
+                    tooLarge = true
+                    return
+                }
                 for (let i = 0; i < copies; i++) result.push(...group.programs.map(clone))
             })
+            if (tooLarge) {
+                error.value = { any: true, tab: 'programming', programs: 'Balanced lineup exceeds the program limit.' }
+                return
+            }
             channel.programs = result
             refreshDuration()
         }
         function replicate(count, shouldShuffle = false) {
-            const repetitions = Math.max(1, Math.min(Number(count) || 1, maxReplicas()))
+            const repetitions = Math.max(1, Math.min(Math.floor(Number(count) || 1), maxReplicas()))
             const base = channel.programs.map(clone)
             if (shouldShuffle && props.commonProgramTools) props.commonProgramTools.shuffle(base)
             channel.programs = Array.from({ length: repetitions }, () => base.map(clone)).flat()
@@ -752,6 +758,12 @@ module.exports = {
         function addBreaks(afterMinutes, minDurationSeconds, maxDurationSeconds) {
             const programs = channel.programs
             if (!programs.length) return
+            if (!Number.isFinite(Number(afterMinutes)) || Number(afterMinutes) <= 0 ||
+                !Number.isFinite(Number(minDurationSeconds)) || Number(minDurationSeconds) <= 0 ||
+                !Number.isFinite(Number(maxDurationSeconds)) || Number(maxDurationSeconds) < Number(minDurationSeconds)) {
+                error.value = { any: true, tab: 'programming', programs: 'Enter valid break intervals and durations.' }
+                return
+            }
             const after = Number(afterMinutes) * MINUTE + 5000
             const result = []
             let elapsed = 0
@@ -778,6 +790,13 @@ module.exports = {
             refreshDuration()
         }
         function doReruns(startHour, blockHours, repeats) {
+            if (!Number.isFinite(Number(startHour)) || Number(startHour) < 0 || Number(startHour) > 23 ||
+                !Number.isFinite(Number(blockHours)) || Number(blockHours) <= 0 ||
+                !Number.isInteger(Number(repeats)) || Number(repeats) < 1 ||
+                channel.programs.length * Number(repeats) > sizeLimit.value) {
+                error.value = { any: true, tab: 'programming', programs: 'Enter valid rerun settings within the program limit.' }
+                return
+            }
             const utcOffset = new Date().getTimezoneOffset() * MINUTE
             const day = DAY
             const blockSize = Number(blockHours) * HOUR
@@ -815,6 +834,11 @@ module.exports = {
             refreshDuration()
         }
         function restrictHours(startHour, endHour, redirectChannel) {
+            if (![startHour, endHour].every(hour => Number.isInteger(Number(hour)) && Number(hour) >= 0 && Number(hour) <= 23) ||
+                Number(startHour) === Number(endHour)) {
+                error.value = { any: true, tab: 'programming', programs: 'Choose different valid start and end hours.' }
+                return
+            }
             const day = DAY
             const offset = new Date().getTimezoneOffset() * MINUTE
             const start = (day + Number(startHour) * HOUR + offset) % day
@@ -852,8 +876,12 @@ module.exports = {
             })
             const lastPosition = position(time)
             if (lastPosition) {
-                if (allowed > lastPosition) programs.push({ isOffline: true, duration: allowed - lastPosition })
-                const duration = day - lastPosition
+                let positionAtEnd = lastPosition
+                if (allowed > positionAtEnd) {
+                    programs.push({ isOffline: true, duration: allowed - positionAtEnd })
+                    positionAtEnd = allowed
+                }
+                const duration = day - positionAtEnd
                 programs.push({
                     isOffline: true,
                     duration,
@@ -891,13 +919,13 @@ module.exports = {
                 ? 'Add more TV shows to the programming before using this option.' : ''
         }
         function applyFrequencies(items) {
-            if (!items) return
+            if (!items) {
+                frequencies.value = []
+                return
+            }
             const weights = {}
             items.forEach(item => { weights[item.name] = item.weight })
-            if (props.commonProgramTools) {
-                channel.programs = props.commonProgramTools.removeDuplicates(channel.programs)
-                equalizeShows(weights)
-            }
+            equalizeShows(weights)
             frequencies.value = []
             frequencyMessage.value = 'TV Show weights have been applied.'
         }
@@ -908,13 +936,21 @@ module.exports = {
                 delete channel[mode === 'time' ? 'scheduleBackup' : 'randomScheduleBackup']
                 return
             }
+            const programs = clone(result.programs)
+            let startTime = new Date(result.startTime)
+            const duration = Array.isArray(programs)
+                ? programs.reduce((sum, program) => sum + Number(program && program.duration), 0) : NaN
+            if (!Array.isArray(programs) || programs.length > sizeLimit.value || !Number.isFinite(duration) ||
+                duration <= 0 || programs.some(program => !program || !Number.isFinite(Number(program.duration)) || Number(program.duration) <= 0) ||
+                !Number.isFinite(startTime.getTime())) {
+                error.value = { any: true, tab: 'programming', programs: 'The generated schedule is invalid.' }
+                return
+            }
             const backupKey = mode === 'time' ? 'scheduleBackup' : 'randomScheduleBackup'
             channel[backupKey] = clone(result.schedule)
-            const programs = clone(result.programs || [])
-            let startTime = new Date(result.startTime)
-            const duration = programs.reduce((sum, program) => sum + Number(program.duration || 0), 0)
-            if (duration > 0 && !Number.isNaN(startTime.getTime())) {
-                while (startTime > new Date()) startTime = new Date(startTime.getTime() - duration)
+            const now = Date.now()
+            if (startTime.getTime() > now) {
+                startTime = new Date(startTime.getTime() - Math.ceil((startTime.getTime() - now) / duration) * duration)
             }
             channel.programs = programs
             channel.startTime = startTime
@@ -925,13 +961,13 @@ module.exports = {
             scheduleInstant.value = instant
             const api = mode === 'time' ? timeSlotsApi.value : randomSlotsApi.value
             const programs = props.commonProgramTools
-                ? props.commonProgramTools.removeDuplicates(channel.programs)
+                ? props.commonProgramTools.removeDuplicates(channel.programs.map(clone))
                 : channel.programs.map(clone)
             if (api && typeof api.startDialog === 'function') {
                 api.startDialog(
                     programs,
                     sizeLimit.value,
-                    mode === 'time' ? channel.scheduleBackup : channel.randomScheduleBackup,
+                    clone(mode === 'time' ? channel.scheduleBackup : channel.randomScheduleBackup),
                     instant
                 )
             }
@@ -943,7 +979,6 @@ module.exports = {
         async function finish(result) {
             if (result === undefined) {
                 await props.onDone()
-                emit('done', undefined)
                 emit('update:visible', false)
                 return true
             }
@@ -963,7 +998,6 @@ module.exports = {
             try {
                 saving.value = true
                 await props.onDone(JSON.parse(json))
-                emit('done', JSON.parse(json))
                 emit('update:visible', false)
                 return true
             } catch (saveError) {
@@ -1155,7 +1189,6 @@ module.exports = {
                     }, `Tools: ${toolsPosition.value}`) : null,
                     h('button', { type: 'button', class: 'btn btn-primary', onClick: showPlexLibrary }, '+'),
                 ]),
-                showRotatedNote.value ? h('small', { class: 'text-info' }, 'The channel schedule is rotated to its current program start.') : null,
                 errorFor('programs'),
                 h('div', {
                     class: 'programming-panes',
@@ -1236,7 +1269,11 @@ module.exports = {
                     value => { channel.disableFillerOverlay = value }),
                 h('h5', 'Filler Lists'),
                 channel.fillerCollections.map((filler, index) => h('div', { class: 'form-row', key: index }, [
-                    optionList([...fillerOptions.value, { id: 'none', name: 'Add a filler list...' }],
+                    optionList([...fillerOptions.value.filter(option => option.id === filler.id ||
+                        !channel.fillerCollections.some((other, otherIndex) => otherIndex !== index && other.id === option.id)),
+                    ...(filler.id !== 'none' && !fillerOptions.value.some(option => option.id === filler.id)
+                        ? [{ id: filler.id, name: String(filler.id) }] : []),
+                    { id: 'none', name: 'Add a filler list...' }],
                         filler.id, value => { filler.id = value; refreshFillerOptions() }, 'List'),
                     input('Cooldown (minutes):', filler.cooldownMinutes == null ? (filler.cooldown || 0) / MINUTE : filler.cooldownMinutes,
                         value => { filler.cooldownMinutes = Number(value); filler.cooldown = Number(value) * MINUTE },
@@ -1299,7 +1336,7 @@ module.exports = {
             const moduloOptions = [
                 { id: 1, description: 'Instant' }, { id: 300000, description: '5 minutes' },
                 { id: 600000, description: '10 minutes' }, { id: 900000, description: '15 minutes' },
-                { id: 1800000, description: '30 minutes' }, { id: 6000000, description: '1 hour' },
+                { id: 1800000, description: '30 minutes' }, { id: 3600000, description: '1 hour' },
             ]
             return h('div', { class: 'modal-body' }, [
                 check('On-Demand', channel.onDemand.isOnDemand, value => { channel.onDemand.isOnDemand = value }),
@@ -1351,7 +1388,7 @@ module.exports = {
                 })())
             } else loadingChannels.value = false
             if (props.resolutionOptions && typeof props.resolutionOptions.get === 'function') {
-                tasks.push(props.resolutionOptions.get().then(result => {
+                tasks.push(Promise.resolve().then(() => props.resolutionOptions.get()).then(result => {
                     if (!disposed.value) resolutions.value = [{ id: '', description: '(Use global setting)' }, ...result]
                 }))
             } else if (Array.isArray(props.resolutionOptions)) {
@@ -1413,15 +1450,18 @@ module.exports = {
                     deleted: deletedProgramNames.value,
                 }, { done: removeShows }),
                 child('plexLibrary', {
+                    plex: props.plex, dizquetv: props.dizquetv, commonProgramTools: props.commonProgramTools,
                     limit: libraryLimit.value, height: 300, visible: libraryVisible.value, positionChoice: true,
                 }, { finish: importPrograms }),
                 child('plexLibrary', {
+                    plex: props.plex, dizquetv: props.dizquetv, commonProgramTools: props.commonProgramTools,
                     limit: 1, height: 300, visible: fallbackVisible.value, positionChoice: false,
                 }, { finish: importFallback }),
                 child('channelRedirect', {
                     visible: Boolean(selectedRedirect.value),
                     formTitle: redirectTitle.value,
                     program: selectedRedirect.value,
+                    dizquetv: props.dizquetv,
                 }, { done: finishRedirect }),
                 child('timeSlotsScheduleEditor', {
                     dizquetv: props.dizquetv,
@@ -1483,7 +1523,6 @@ module.exports = {
                 ? Number.parseFloat(localStorage.getItem('channel-programming-list-height')) : NaN
             programListHeight.value = Number.isFinite(height) ? Math.min(64, Math.max(1, height)) : 30
             loadAuxiliaryData()
-            setTimeout(() => { if (!disposed.value) showRotatedNote.value = true }, 1)
         })
         onBeforeUnmount(() => { disposed.value = true })
 

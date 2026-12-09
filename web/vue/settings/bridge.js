@@ -1,7 +1,39 @@
 const { createApp, h, ref, onMounted, onBeforeUnmount } = require('vue');
-const components = require('./index');
+const defaultResolutionOptions = require('../../services/resolution-options')();
+const components = {
+    PlexSettings: require('./plex-settings'),
+    FfmpegSettings: require('./ffmpeg-settings'),
+    XmltvSettings: require('./xmltv-settings'),
+    HdhrSettings: require('./hdhr-settings')
+};
 
-function createSettingsPage({ dizquetv, plex, resolutionOptions, translate, i18next, initialTab }) {
+function createSettingsPage(options = {}) {
+    const {
+        dizquetv,
+        plex,
+        resolutionOptions,
+        getResolutionOptions,
+        translate,
+        i18next,
+        initialTab = 'xmltv'
+    } = options;
+    if (!dizquetv) throw new TypeError('createSettingsPage requires a dizquetv client');
+    if (!plex) throw new TypeError('createSettingsPage requires a Plex client');
+    const translateKey = typeof translate === 'function'
+        ? translate
+        : i18next && typeof i18next.t === 'function'
+            ? key => i18next.t(key)
+            : key => key;
+
+    const readResolutionOptions = typeof getResolutionOptions === 'function'
+        ? getResolutionOptions
+        : typeof resolutionOptions === 'function'
+            ? resolutionOptions
+            : resolutionOptions && typeof resolutionOptions.get === 'function'
+                ? () => resolutionOptions.get()
+                : Array.isArray(resolutionOptions)
+                    ? () => resolutionOptions
+                    : () => defaultResolutionOptions.get();
     const tabs = [
         ['xmltv', 'XMLTV', components.XmltvSettings],
         ['ffmpeg', 'FFMPEG', components.FfmpegSettings],
@@ -10,10 +42,10 @@ function createSettingsPage({ dizquetv, plex, resolutionOptions, translate, i18n
     ];
     return {
         setup() {
-            const selected = ref(initialTab || 'xmltv');
+            const selected = ref(tabs.some(tab => tab[0] === initialTab) ? initialTab : 'xmltv');
             const localeVersion = ref(0);
             const localeListener = () => { localeVersion.value += 1; };
-            const translateLabel = key => { localeVersion.value; return translate(key); };
+            const translateLabel = key => { localeVersion.value; return translateKey(key); };
             onMounted(() => {
                 if (i18next && typeof i18next.on === 'function' && typeof i18next.off === 'function') {
                     i18next.on('initialized', localeListener);
@@ -44,7 +76,7 @@ function createSettingsPage({ dizquetv, plex, resolutionOptions, translate, i18n
                         dizquetv,
                         plex,
                         t: translateLabel,
-                        getResolutionOptions: () => resolutionOptions.get()
+                        getResolutionOptions: readResolutionOptions
                     }) : null
                 ]);
             };
@@ -52,22 +84,11 @@ function createSettingsPage({ dizquetv, plex, resolutionOptions, translate, i18n
     };
 }
 
-function settingsDirective(dizquetv, plex, resolutionOptions, $location) {
-    return {
-        restrict: 'E',
-        link(scope, element) {
-            const app = createApp(createSettingsPage({
-                dizquetv,
-                plex,
-                resolutionOptions,
-                initialTab: $location.hash(),
-                i18next: window.i18next,
-                translate: key => window.i18next.t(key)
-            }));
-            app.mount(element[0]);
-            scope.$on('$destroy', () => app.unmount());
-        }
-    };
+function mountSettingsPage(target, options) {
+    if (!target) throw new TypeError('mountSettingsPage requires a mount target');
+    const app = createApp(createSettingsPage(options));
+    app.mount(target);
+    return app;
 }
 
-module.exports = { createSettingsPage, settingsDirective };
+module.exports = { createSettingsPage, mountSettingsPage };

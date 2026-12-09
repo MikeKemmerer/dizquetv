@@ -75,7 +75,8 @@ function run() {
     assert.strictEqual(isNew, false)
     assert.strictEqual(originalNumber, 22)
     assert.strictEqual(channel.extensionField.deeply[0], 'preserved')
-    assert.strictEqual(channel.programs[0].title, 'Episode B')
+    assert.strictEqual(channel.programs[0].title, 'Episode A')
+    assert.strictEqual(channel.startTime.toISOString(), original.startTime)
     assert.strictEqual(original.programs[0].title, 'Episode A', 'normalization must not mutate the source object')
     channel.fillerRepeatCooldownMinutes = 30
     channel.fillerCollections[0].cooldownMinutes = 1
@@ -88,7 +89,7 @@ function run() {
     assert(channel.programs[0].start instanceof Date)
     const saved = channelForSave(channel, normalizeNow)
     assert.strictEqual(saved.extensionField.deeply[0], 'preserved')
-    assert.strictEqual(saved.programs[0].extraProgramField, 'keep-b')
+    assert.strictEqual(saved.programs[0].extraProgramField, 'keep-a')
     assert.strictEqual(saved.programs[0].$index, undefined)
     assert.strictEqual(saved.programs[0].start, channel.programs[0].start.toJSON())
     assert.strictEqual(saved.programs[0].stop, channel.programs[0].stop.toJSON())
@@ -102,6 +103,34 @@ function run() {
     assert.strictEqual(saved.fillerRepeatCooldown, 30 * 60000)
     assert.strictEqual(saved.watermark.custom, 'keep-watermark')
     assert.strictEqual(channel.programs[0].$index, 0, 'serialization must not mutate the editor model')
+    const legacy155 = {
+        number: 12, name: 'Synthetic 1.5.5 channel', startTime: 1700000000000, duration: 3000,
+        fillerCollections: [],
+        programs: [
+            { key: 'first', duration: 1000, startTime: 1700000000000 },
+            { key: 'second', duration: 2000, startTime: 1700000001000 },
+        ],
+        custom: { keep: true },
+    }
+    const legacyEdit = normalizeChannel(legacy155, [], 'http://fixture.invalid', normalizeNow).channel
+    decoratePrograms(legacyEdit)
+    const legacySave = channelForSave(legacyEdit, normalizeNow)
+    assert.strictEqual(new Date(legacySave.startTime).getTime(), legacy155.startTime)
+    assert.deepStrictEqual(legacySave.programs.map(p => p.key), ['first', 'second'])
+    assert.deepStrictEqual(legacySave.programs.map(p => p.startTime), legacy155.programs.map(p => p.startTime))
+    assert.deepStrictEqual(legacySave.custom, legacy155.custom)
+    assert.deepStrictEqual(legacySave.fallback, [])
+    assert.strictEqual(legacySave.offlineMode, 'pic')
+    assert.deepStrictEqual(validateChannel(legacyEdit, [], false, 12, normalizeNow), { any: false })
+    const paused = normalizeChannel({
+        ...legacy155, onDemand: { isOnDemand: true, paused: true, playedOffset: 750, modulo: 1000, firstProgramModulo: 500 },
+    }, [], 'http://fixture.invalid', normalizeNow).channel
+    assert.strictEqual(paused.startTime.getTime(), legacy155.startTime)
+    assert.deepStrictEqual(paused.programs.map(p => p.key), ['first', 'second'])
+    const future = normalizeChannel({ ...legacy155, startTime: normalizeNow.getTime() + 10000 }, [], '', normalizeNow).channel
+    assert.strictEqual(future.startTime.getTime(), normalizeNow.getTime() + 10000)
+    const invalidAnchor = normalizeChannel({ ...legacy155, startTime: 'invalid' }, [], '', normalizeNow).channel
+    assert.strictEqual(validateChannel(invalidAnchor, [], false, 12, normalizeNow).tab, 'programming')
 
     const start = new Date('2024-01-02T00:00:00.000Z')
     const paddingInput = [
@@ -120,6 +149,9 @@ function run() {
     const largeWindow = getProgramWindow(24000, 480, 50000, 24)
     assert(largeWindow.start > 0)
     assert(largeWindow.end - largeWindow.start < 100, 'large programming lists remain virtualized')
+    const shortenedWindow = getProgramWindow(24000, 480, 2, 24)
+    assert.strictEqual(shortenedWindow.start, 0)
+    assert.strictEqual(shortenedWindow.offsetBottom, 0)
 
     const showInfo = program => program.isOffline ? { hasShow: false } : {
         hasShow: true,
@@ -255,6 +287,151 @@ function run() {
         assert.deepStrictEqual(scheduleStarts[0][0], [])
         assert.strictEqual(scheduleStarts[0][3], false)
         app.unmount()
+
+        const plexClient = { fixture: 'plex' }
+        const api = { getAllFillersInfo: async () => [] }
+        const tools = {
+            removeDuplicates: programs => programs,
+            shuffle: programs => programs,
+        }
+        const children = { libraries: [], removers: [], frequencies: [], schedules: [], redirects: [] }
+        const PlexChild = {
+            props: ['plex', 'dizquetv', 'commonProgramTools', 'visible', 'limit', 'positionChoice'],
+            emits: ['finish'],
+            setup(props, { emit }) {
+                children.libraries.push({ props, finish: (...args) => emit('finish', ...args) })
+                return () => null
+            },
+        }
+        const RemoverChild = {
+            props: ['visible'], emits: ['done'],
+            setup(props, { emit }) {
+                children.removers.push({ props, done: value => emit('done', value) })
+                return () => null
+            },
+        }
+        const FrequencyChild = {
+            props: ['visible'], emits: ['done'],
+            setup(props, { emit }) {
+                children.frequencies.push({ props, done: value => emit('done', value) })
+                return () => null
+            },
+        }
+        const IntegratedSchedule = {
+            props: ['dizquetv', 'getShowData', 'linker', 'onDone'],
+            setup(props) {
+                const record = { props, starts: [] }
+                children.schedules.push(record)
+                onMounted(() => props.linker({ startDialog: (...args) => record.starts.push(args) }))
+                return () => null
+            },
+        }
+        const RedirectChild = {
+            props: ['visible', 'program', 'dizquetv'], emits: ['done'],
+            setup(props, { emit }) {
+                children.redirects.push({ props, done: value => emit('done', value) })
+                return () => null
+            },
+        }
+        const anchor = new Date(Date.now() - 30000).toISOString()
+        const fixture = {
+            number: 44, name: 'Synthetic integration', icon: '', startTime: anchor,
+            programs: [
+                { title: 'A1', show: 'A', episode: 1, duration: 3600000 },
+                { title: 'A2', show: 'A', episode: 2, duration: 3600000 },
+                { title: 'B1', show: 'B', episode: 1, duration: 3600000 },
+                { title: 'B2', show: 'B', episode: 2, duration: 3600000 },
+            ],
+            fallback: [{ title: 'Existing fallback', duration: 10000 }],
+            offlineMode: 'clip', fillerCollections: [], scheduleBackup: { slots: [{ showId: 'tv.A' }] },
+        }
+        const integrationRoot = { type: 'root', children: [], parent: null }
+        const saves = []
+        let resolutionCalls = 0
+        const integration = renderer.createApp(require('../web/vue/channel'), {
+            visible: true, channels: [], channel: fixture, onDone: async value => saves.push(value),
+            dizquetv: api, plex: plexClient, commonProgramTools: tools, getShowData: showInfo,
+            resolutionOptions: { get: () => { resolutionCalls++; return [{ id: '1280x720', description: 'Synthetic resolution' }] } },
+            childComponents: {
+                plexLibrary: PlexChild, removeShows: RemoverChild, frequencyTweak: FrequencyChild,
+                channelRedirect: RedirectChild,
+                timeSlotsScheduleEditor: IntegratedSchedule, randomSlotsScheduleEditor: IntegratedSchedule,
+            },
+        })
+        integration.mount(integrationRoot)
+        await nextTick()
+        await new Promise(resolve => setTimeout(resolve, 0))
+        assert.strictEqual(resolutionCalls, 1)
+        assert.strictEqual(children.libraries.length, 2)
+        assert.strictEqual(children.libraries[0].props.plex, plexClient)
+        assert.strictEqual(children.libraries[0].props.dizquetv, api)
+        assert.strictEqual(children.libraries[0].props.commonProgramTools, tools)
+        const click = async label => {
+            const button = findButton(integrationRoot, label)
+            assert(button, `missing ${label} button`)
+            button.props.onClick()
+            await nextTick()
+        }
+        await click('Tools')
+        await click('Add Redirect…')
+        assert.strictEqual(children.redirects[0].props.dizquetv, api)
+        assert.strictEqual(children.redirects[0].props.visible, true)
+        children.redirects[0].done(null)
+        await nextTick()
+        await click('More Tools')
+        await click('Block Shuffle')
+        await click('Remove Shows…')
+        assert.strictEqual(children.removers[0].props.visible, true)
+        children.removers[0].done(null)
+        await nextTick()
+        assert.strictEqual(children.removers[0].props.visible, false)
+        await click('Tweak Weights…')
+        assert.strictEqual(children.frequencies[0].props.visible, true)
+        children.frequencies[0].done(null)
+        await nextTick()
+        assert.strictEqual(children.frequencies[0].props.visible, false)
+        await click('Time Slots…')
+        assert.strictEqual(children.schedules[0].starts.length, 1)
+        assert.deepStrictEqual(children.schedules[0].starts[0][2], fixture.scheduleBackup)
+        children.schedules[0].starts[0][2].slots[0].showId = 'mutated'
+        await click('Flex')
+        await click('Pick fallback')
+        children.libraries[1].finish([])
+        await nextTick()
+        await click('Update Channel')
+        assert.strictEqual(saves.length, 1)
+        assert.deepStrictEqual(saves[0].programs.map(p => p.title), ['A1', 'B1', 'A2', 'B2'])
+        assert.strictEqual(saves[0].startTime, anchor)
+        assert.strictEqual(saves[0].fallback[0].title, 'Existing fallback')
+        assert.deepStrictEqual(saves[0].scheduleBackup, fixture.scheduleBackup)
+        const scheduledStart = new Date(Date.now() - 60000).toISOString()
+        children.schedules[0].props.onDone({
+            programs: [{ title: 'Scheduled', duration: 3600000, custom: 'kept' }],
+            startTime: scheduledStart, schedule: { slots: [{ showId: 'tv.B' }] },
+        })
+        await nextTick()
+        await click('Update Channel')
+        assert.strictEqual(saves[1].startTime, scheduledStart)
+        assert.strictEqual(saves[1].programs[0].custom, 'kept')
+        assert.deepStrictEqual(saves[1].scheduleBackup, { slots: [{ showId: 'tv.B' }] })
+        await click('Programming')
+        await click('Random Slots…')
+        assert.strictEqual(children.schedules[1].starts.length, 1)
+        const futureStart = new Date(Date.now() + 365 * 86400000).toISOString()
+        children.schedules[1].props.onDone({
+            programs: [{ title: 'Random scheduled', duration: 1000 }], startTime: futureStart,
+            schedule: { slots: [{ showId: 'tv.A' }] },
+        })
+        await nextTick()
+        await click('Update Channel')
+        assert(new Date(saves[2].startTime).getTime() <= Date.now())
+        assert.deepStrictEqual(saves[2].randomScheduleBackup, { slots: [{ showId: 'tv.A' }] })
+        children.schedules[1].props.onDone({ programs: [{ duration: 0 }], startTime: futureStart, schedule: {} })
+        await nextTick()
+        await click('Update Channel')
+        assert.strictEqual(saves[3].programs[0].title, 'Random scheduled')
+        assert.deepStrictEqual(saves[3].randomScheduleBackup, { slots: [{ showId: 'tv.A' }] })
+        integration.unmount()
         console.log('Vue channel editor data preservation tests passed.')
     }).catch(error => {
         console.error(error)

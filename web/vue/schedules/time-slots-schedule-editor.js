@@ -37,6 +37,7 @@ module.exports = {
                     const time = slot.time % DAY;
                     if (seen.has(time)) return false;
                     seen.add(time);
+                    slot.time = time;
                     return true;
                 });
             }

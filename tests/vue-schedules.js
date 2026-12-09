@@ -5,11 +5,14 @@ const { TimeSlotsScheduleEditor: Time, RandomSlotsScheduleEditor: Random, TimeSl
 const { DAY, WEEK, MINUTE } = require('../web/vue/schedules/shared');
 const getShowData = require('../web/services/get-show-data')();
 
+global.Document = class Document {};
+global.ShadowRoot = class ShadowRoot {};
 function node(type, text = '') {
     return {
         type, text, children: [], parent: null, style: {}, value: '', selected: false,
         addEventListener(name, fn) { (this.listeners || (this.listeners = {}))[name] = fn; },
         removeEventListener() {},
+        getRootNode() { return {}; },
         get options() { return this.children.filter(child => child.type === 'option'); },
         getAttribute() { return null; },
         setAttribute(name, value) { this[name] = value; },
@@ -118,6 +121,10 @@ async function run() {
     t.vm.schedule.period = DAY;
     t.vm.periodChanged();
     assert.deepStrictEqual(t.vm.schedule.slots.map(s => s.time), [0, 60000, 120000]);
+    t.vm.finishedAddingTime({ time: 0 });
+    t.vm.deleteSlot(0);
+    assert.strictEqual(t.vm.badTimes, false);
+    assert.ok(t.vm.schedule.slots.every(slot => !slot.timeError));
     for (const invalid of ['', null, 0, 3653]) {
         t.vm.schedule.maxDays = invalid;
         assert.strictEqual(t.vm.disableCreateLineup(), true);
@@ -142,8 +149,25 @@ async function run() {
     await t.vm.finished(false);
     assert.strictEqual(t.done[1], null);
     t.linker.startDialog(programs, 1);
+    t.vm.addSlot();
     await t.vm.finished(true);
     assert.strictEqual(t.done.length, 2);
+    t.linker.startDialog(programs, 1);
+    assert.strictEqual(t.vm.addedTime, null);
+    t.linker.startDialog(programs, 1, { period: WEEK, maxDays: 1, slots: [
+        { time: 3 * DAY + MINUTE, showId: 'flex.', order: 'next' },
+        { time: 4 * DAY + MINUTE, showId: 'flex.', order: 'next' },
+    ] });
+    t.vm.schedule.period = DAY;
+    t.vm.periodChanged();
+    assert.deepStrictEqual(t.vm.schedule.slots.map(slot => slot.time), [MINUTE]);
+    t.linker.startDialog(programs, 1, { maxDays: 1, slots: [
+        { time: 0, showId: 'flex.', order: 'next' },
+        { time: 0, showId: 'flex.', order: 'next' },
+    ] });
+    assert.strictEqual(t.vm.disableCreateLineup(), true);
+    t.vm.deleteSlot(0);
+    assert.strictEqual(t.vm.disableCreateLineup(), false);
 
     const r = mount(Random, api);
     r.linker.startDialog(programs, 500);
@@ -174,6 +198,20 @@ async function run() {
     r.vm.schedule.randomDistribution = 'uniform';
     r.vm.randomDistributionChanged();
     assert.strictEqual(r.vm.schedule.slots[0].weight, 1);
+    r.vm.schedule.randomDistribution = 'weighted';
+    r.vm.randomDistributionChanged();
+    await Vue.nextTick();
+    findNode(r.root, el => el.type === 'button' && el.text === 'Add Slot').onClick();
+    assert.deepStrictEqual(r.vm.schedule.slots.map(slot => slot.weight), [300, 300]);
+    assert.deepStrictEqual(r.vm.schedule.slots.map(slot => slot.weightPercentage), ['50.00%', '50.00%']);
+    r.vm.deleteSlot(0);
+    assert.strictEqual(r.vm.schedule.slots[0].weightPercentage, '100.00%');
+    assert.strictEqual(r.vm.cooldownOptions.find(o => o.description === '2 Days').id, 2 * DAY);
+    r.linker.startDialog(programs, 5, { maxDays: 1, randomDistribution: 'weighted', slots: [
+        { showId: 'flex.', duration: MINUTE, cooldown: 0 },
+        { showId: 'flex.', duration: MINUTE, cooldown: 0, weight: 600 },
+    ] });
+    assert.deepStrictEqual(r.vm.schedule.slots.map(slot => slot.weightPercentage), ['33.33%', '66.67%']);
 
     // Compare options and state transitions with the still-shipped Angular editors.
     global.angular = { toJson: JSON.stringify };
@@ -199,9 +237,12 @@ async function run() {
     assert.deepStrictEqual(plain(t.vm.schedule), oldTime.scope.schedule);
     oldRandom.linker.startDialog(programs, 500);
     r.linker.startDialog(programs, 500);
-    for (const key of ['durationOptions', 'cooldownOptions', 'padOptions', 'padStyleOptions', 'distributionOptions', 'flexOptions', 'orderOptions']) {
+    for (const key of ['durationOptions', 'padOptions', 'padStyleOptions', 'distributionOptions', 'flexOptions', 'orderOptions']) {
         assert.deepStrictEqual(plain(r.vm[key]), oldRandom.scope[key], key);
     }
+    const oldCooldown = plain(oldRandom.scope.cooldownOptions);
+    oldCooldown.find(o => o.description === '2 Days').id = 2 * DAY;
+    assert.deepStrictEqual(plain(r.vm.cooldownOptions), oldCooldown);
     oldRandom.scope.addSlot();
     r.vm.addSlot();
     oldRandom.scope.schedule.randomDistribution = 'weighted';
@@ -260,6 +301,13 @@ async function run() {
     realTime.vm.schedule.lateness = DAY;
     await realTime.vm.finished(false);
     assert.ok(realTime.done[1].programs.some(p => p.type === 'episode' && p.key === 'synthetic-episode'));
+    realTime.linker.startDialog([], 10, { period: WEEK, lateness: 0, maxDays: 1, slots: [
+        { time: 3 * DAY + MINUTE, showId: 'flex.', order: 'next' },
+    ] });
+    realTime.vm.schedule.period = DAY;
+    realTime.vm.periodChanged();
+    await realTime.vm.finished(false);
+    assert.ok(realTime.done[2].programs.length > 0);
     const realRandom = mount(Random, serverApi);
     realRandom.linker.startDialog([], 10);
     realRandom.vm.addSlot();

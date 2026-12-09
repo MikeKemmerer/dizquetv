@@ -14,12 +14,21 @@ module.exports = {
     methods: {
         ...base.methods,
         addSlot() {
-            this.schedule.slots.push({ duration: 30 * MINUTE, showId: 'flex.', order: 'next', cooldown: 0 });
+            this.schedule.slots.push({
+                duration: 30 * MINUTE, showId: 'flex.', order: 'next', cooldown: 0,
+                weight: this.schedule.randomDistribution === 'uniform' ? 1 : 300,
+            });
+            this.refreshSlots();
         },
         refreshSlots() {
             const slots = this.schedule.slots;
             let sum = 0;
-            slots.forEach(slot => { sum += slot.weight; });
+            slots.forEach(slot => {
+                if (!Number.isFinite(slot.weight) || slot.weight <= 0) {
+                    slot.weight = this.schedule.randomDistribution === 'uniform' ? 1 : 300;
+                }
+                sum += slot.weight;
+            });
             slots.forEach(slot => {
                 if (slot.showId === 'movie.') slot.order = 'shuffle';
                 if (isNaN(slot.cooldown)) slot.cooldown = 0;
