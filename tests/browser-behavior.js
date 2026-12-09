@@ -367,7 +367,7 @@ async function run() {
             await assertToolPlacement(position)
             await toolsEditor.getByRole('button', { name: 'More Tools', exact: true }).click()
             await assertToolPlacement(position)
-            const lastTool = toolsEditor.getByRole('button', { name: 'Re-evaluate Random Slots', exact: true })
+            const lastTool = toolsEditor.getByRole('button', { name: 'Remove All', exact: true })
             await lastTool.scrollIntoViewIfNeeded()
             assert(await toolsEditor.locator('.tools-pane').evaluate(element => element.scrollTop > 0),
                 'Expanded tools are not independently scrollable')
@@ -394,31 +394,32 @@ async function run() {
                         const pane = tools.getBoundingClientRect()
                         const buttons = [...tools.querySelectorAll('.channel-tool > button')]
                         const first = buttons[0].getBoundingClientRect()
-                        const groups = [...tools.querySelectorAll('.channel-tool')].slice(0, 2)
-                            .map(item => item.getBoundingClientRect())
                         return {
                             editorWidth: element.getBoundingClientRect().width,
                             toolsWidth: pane.width,
-                            columns: groups[0].top === groups[1].top && groups[0].right <= groups[1].left,
                             firstActionVisible: first.top >= pane.top && first.bottom <= pane.bottom,
                             toolCount: buttons.length,
+                            sections: [...tools.querySelectorAll('section')].map(section => section.getAttribute('aria-label')),
+                            compactRows: [...tools.querySelectorAll('.channel-tool-row')]
+                                .every(row => row.getBoundingClientRect().height <= 40),
                         }
                     })
                     assert(wide.editorWidth > 1500 && wide.toolsWidth > 700 &&
-                        wide.columns && wide.firstActionVisible,
-                    `Wide editor wastes space or buries actions below settings: ${JSON.stringify(wide)}`)
+                        wide.compactRows && wide.firstActionVisible,
+                    `Programming workbench lost its compact control rows: ${JSON.stringify(wide)}`)
+                    assert.deepEqual(wide.sections, ['Add', 'Arrange', 'Timing', 'Remove'])
                     assert.equal(wide.toolCount, expanded ? 30 : 20)
                     if (expanded) {
                         for (const [action, label] of [
-                            ['Block Shuffle', 'Episodes per show block:'],
-                            ['Replicate', 'Replicas:'],
-                            ['Replicate & Shuffle', 'Shuffled replicas:'],
-                            ['Pad Times', 'Padding interval:'],
-                            ['Add Breaks', 'Minimum break (seconds):'],
-                            ['Reruns', 'Rerun start hour:'],
-                            ['Restrict Hours', 'Restrict end hour:'],
-                            ['Channel at Night', 'Night redirect target:'],
-                            ['Rewind', 'Slide amount:'],
+                            ['Block Shuffle', 'Episodes per show block'],
+                            ['Replicate', 'Replicas'],
+                            ['Replicate & Shuffle', 'Shuffled replicas'],
+                            ['Pad Times', 'Padding interval'],
+                            ['Add Breaks', 'Min break (sec)'],
+                            ['Reruns', 'Start hour'],
+                            ['Restrict Hours', 'End hour'],
+                            ['Channel at Night', 'Target channel'],
+                            ['Rewind', 'Slide amount'],
                         ]) {
                             const group = toolsEditor.locator('.channel-tool').filter({
                                 has: page.getByRole('button', { name: action, exact: true }),
@@ -426,14 +427,15 @@ async function run() {
                             assert.equal(await group.getByLabel(label).count(), 1,
                                 `${action} lost its associated setting`)
                         }
-                        const count = toolsEditor.getByLabel('Episodes per show block:', { exact: true })
+                        assert.equal(await toolsEditor.locator('.tools-pane input, .tools-pane select').count(), 17)
+                        const count = toolsEditor.getByLabel('Episodes per show block', { exact: true })
                         await count.fill('3')
                         await toolsEditor.getByRole('button', { name: /^Tools: / }).click()
                         assert.equal(await count.inputValue(), '3', 'Moving tools lost an edited option')
                         await count.fill('1')
                         await toolsEditor.getByRole('button', { name: /^Tools: / }).click()
                     }
-                    await toolsEditor.getByRole('button', { name: 'Re-evaluate Random Slots', exact: true })
+                    await toolsEditor.getByRole('button', { name: 'Remove All', exact: true })
                         .scrollIntoViewIfNeeded()
                 }
             }
@@ -462,7 +464,7 @@ async function run() {
                     await toolsEditor.getByRole('button', { name: /^Tools: / }).click()
                 }
                 await assertToolPlacement(position, viewport.width < 768)
-                const lastTool = toolsEditor.getByRole('button', { name: 'Re-evaluate Random Slots', exact: true })
+                const lastTool = toolsEditor.getByRole('button', { name: 'Remove All', exact: true })
                 await lastTool.scrollIntoViewIfNeeded()
                 assert.equal(await lastTool.evaluate(element => {
                     const button = element.getBoundingClientRect()
@@ -471,7 +473,19 @@ async function run() {
                 }), true, 'Expanded tools cannot be reached inside the visible editor')
             }
         }
+        await page.setViewportSize({ width: 1920, height: 900 })
+        const replicas = toolsEditor.getByRole('group', { name: 'Replicate', exact: true })
+            .getByLabel('Replicas', { exact: true })
+        await replicas.fill('2')
+        await replicas.focus()
+        await page.keyboard.press('Tab')
+        const replicate = toolsEditor.getByRole('button', { name: 'Replicate', exact: true })
+        assert.equal(await replicate.evaluate(element => element === document.activeElement), true,
+            'Tool parameter keyboard order no longer leads to its action')
+        await page.keyboard.press('Enter')
+        await toolsEditor.getByText('Total: 2000', { exact: true }).waitFor()
         await toolsEditor.getByRole('button', { name: 'Cancel', exact: true }).click()
+        await page.setViewportSize({ width: 320, height: 720 })
         assert.deepEqual(channels.get(7), savedToolChannel, 'Tool layout changes modified saved programming')
         assert.equal(writes.length, 2, 'Tool layout changes wrote channel data')
         channels.get(7).programs = originalPrograms
@@ -541,6 +555,44 @@ async function run() {
             })
             assert.equal(await play.isVisible(), true, 'Touch playback requires hovering')
             assert.equal(await play.getAttribute('href'), '/media-player/7.m3u')
+            await phone.evaluate(() => {
+                localStorage.setItem('channel-tools', 'on')
+                localStorage.setItem('channel-programming-advanced-tools', 'show')
+            })
+            await phone.goto(`${origin}/#!/channels`)
+            await phone.getByRole('button', { name: 'Synthetic Edited', exact: true }).click()
+            const touchEditor = phone.locator('.channel-editor-dialog')
+            await touchEditor.getByRole('button', { name: 'Programming', exact: true }).click()
+            for (const width of [390, 320]) {
+                await phone.setViewportSize({ width, height: 844 })
+                for (const position of ['left', 'right']) {
+                    if (!await touchEditor.getByRole('button', { name: `Tools: ${position}`, exact: true }).count()) {
+                        await touchEditor.getByRole('button', { name: /^Tools: / }).click()
+                    }
+                    await assertFits(phone)
+                    assert.equal(await touchEditor.locator('.tools-pane').evaluate(element => {
+                        const pane = element.getBoundingClientRect()
+                        return [...element.querySelectorAll('button, input:not([type="checkbox"]), select')]
+                            .every(control => {
+                                const rect = control.getBoundingClientRect()
+                                return rect.height >= 48 && rect.left >= pane.left - 1 && rect.right <= pane.right + 1
+                            })
+                    }), true, 'Visible tool settings or touch targets do not fit the phone')
+                }
+            }
+            await phone.setViewportSize({ width: 1280, height: 720 })
+            await phone.addStyleTag({ content: 'html { font-size: 200%; }' })
+            await assertFits(phone)
+            const lastTool = touchEditor.getByRole('button', { name: 'Remove All', exact: true })
+            await lastTool.scrollIntoViewIfNeeded()
+            assert.equal(await lastTool.evaluate(element => {
+                const button = element.getBoundingClientRect()
+                const body = element.closest('.modal-body').getBoundingClientRect()
+                const footer = element.closest('.modal-content').querySelector('.modal-footer').getBoundingClientRect()
+                return button.top >= body.top && button.bottom <= body.bottom && footer.bottom <= innerHeight
+            }), true, 'Enlarged tool text hides actions or the editor footer')
+            await touchEditor.getByRole('button', { name: 'Cancel', exact: true }).click()
+            assert.equal(writes.length, 2, 'Touch layout review saved synthetic channel changes')
         } finally {
             await touch.close()
         }
