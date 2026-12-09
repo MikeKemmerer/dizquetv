@@ -18,6 +18,11 @@ const markers = [
     'private-backup-config/owner-settings.json',
     'ordinary-stray-file.txt',
 ];
+const markerContents = [
+    'SYNTHETIC_DOCKER_ENV_SENTINEL',
+    'SYNTHETIC_DOCKER_BACKUP_SENTINEL',
+    'SYNTHETIC_DOCKER_STRAY_SENTINEL',
+];
 let containerCreated = false;
 let buildAttempted = false;
 let buildImageCreated = false;
@@ -160,18 +165,17 @@ async function main() {
         const imageArchive = path.join(context, 'image.tar');
         docker(['image', 'save', '-o', imageArchive, image], 120000);
         const inspectedLayerCount = dockerImageArchive.inspectImageArchive(imageArchive, layer => {
-            const compression = /(\+|\.)(gzip|zstd)$/.exec(layer.mediaType);
-            const decompress = compression
-                ? (compression[2] === 'gzip' ? 'gzip -dc' : 'zstd -dc')
-                : 'cat';
-            const listing = spawnSync('bash', ['-o', 'pipefail', '-c',
-                `tar -xOf "$1" "$2" | ${decompress} | tar -tf -`,
-                'bash', imageArchive, layer.path], {
-                encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024,
-            });
-            assert.strictEqual(listing.status, 0, `Unable to inspect image layer ${layer.path}: ${listing.stderr}`);
+            if (layer.kind === 'attestation') {
+                const payload = dockerImageArchive.archiveFile(imageArchive, layer.path);
+                assert.ok(payload, `Missing attestation payload ${layer.path}`);
+                assert.doesNotThrow(() => JSON.parse(payload.toString('utf8')),
+                    `Invalid JSON attestation payload ${layer.path}`);
+                dockerImageArchive.assertPayloadExcludes(payload, markers.concat(markerContents), layer.path);
+                return;
+            }
+            const names = dockerImageArchive.listFilesystemLayerFiles(imageArchive, layer);
             for (const marker of markers) {
-                assert.ok(!listing.stdout.split('\n').some(name => name === marker || name.endsWith(`/${marker}`)),
+                assert.ok(!names.some(name => name === marker || name.endsWith(`/${marker}`)),
                     `Distributable layer ${layer.path} contains ${marker}`);
             }
         });
