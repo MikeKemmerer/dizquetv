@@ -269,9 +269,6 @@ div.programming-panes {
   padding-top: 0;
   padding-bottom: 0;
 }
-div.programming-panes div.reverse {
-  flex-direction: row-reverse;
-}
 div.programming-panes div.programming-pane {
   overflow-y: auto;
   padding-top: 0;
@@ -558,6 +555,65 @@ div.programming-programs div.list-group-item {
 .channel-editor-dialog .modal-header {
   flex-wrap: wrap;
   gap: var(--ui-space);
+}
+.channel-editor-dialog {
+  width: calc(100% - var(--ui-space));
+  margin: var(--ui-gap) auto;
+}
+.channel-editor-dialog .modal-content {
+  max-block-size: calc(100dvh - var(--ui-space));
+}
+.channel-editor-dialog :is(.modal-header, .modal-footer) {
+  flex-shrink: 0;
+}
+.channel-editor-dialog .modal-body {
+  min-block-size: 0;
+  overflow: auto;
+}
+.channel-editor-dialog .channel-programming-body {
+  display: flex;
+  flex-direction: column;
+  container: programming-editor / inline-size;
+}
+.channel-programming-body > :not(.programming-workspace) {
+  flex-shrink: 0;
+}
+.programming-workspace {
+  display: flex;
+  flex: 1 1 auto;
+  gap: var(--ui-space);
+  min-inline-size: 0;
+  min-block-size: 8rem;
+  max-block-size: var(--programming-list-height);
+}
+.programming-workspace > .programming-panes {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+.programming-workspace > .tools-pane {
+  flex: 0 0 16rem;
+  min-inline-size: 0;
+  min-block-size: 0;
+  max-inline-size: 100%;
+  overflow: auto;
+  padding: var(--ui-gap);
+}
+.tools-pane .channel-tool > .btn {
+  max-inline-size: 100%;
+  white-space: normal;
+}
+@container programming-editor (inline-size < 48rem) {
+  .programming-workspace {
+    flex: none;
+    flex-direction: column;
+    max-block-size: none;
+  }
+  .programming-workspace > :is(.programming-panes, .tools-pane) {
+    flex: none;
+    inline-size: 100%;
+    max-block-size: var(--programming-list-height);
+  }
 }
 .channel-editor-dialog .modal-header .nav {
   flex: 1 1 32rem;

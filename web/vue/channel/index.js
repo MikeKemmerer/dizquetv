@@ -1256,36 +1256,10 @@ module.exports = {
                 'Pad Times', 'Add Breaks', 'Reruns', 'Restrict Hours', 'Channel at Night',
             ])
             const visibleButtons = buttons.filter(([title]) => advancedTools.value || !advancedButtonTitles.has(title))
-            return h('div', { class: 'modal-body', key: 'programming' }, [
-                h('div', { class: 'form-row' }, [
-                    input('Programming Start:', dateInputValue(channel.startTime), value => {
-                        channel.startTime = parseDateInput(value)
-                        refreshDuration()
-                    }, { type: 'datetime-local' }),
-                    h('label', { class: 'form-group' }, ['Programming End:', h('input', {
-                        class: 'form-control', type: 'datetime-local', disabled: true, value: dateInputValue(endTime.value),
-                    })]),
-                    errorFor('startTime'),
-                ]),
-                h('div', { class: 'flex-container editor-toolbar' }, [
-                    h('b', `Total: ${channel.programs.length}`),
-                    hasFlex.value ? h('span', `Flex Lists: ${channel.fillerCollections.length}; Fallback: ${channel.offlineMode}`) : null,
-                    h('span', { class: 'flex-pull-right' }),
-                    h('button', { type: 'button', class: 'btn btn-secondary', onClick: toggleTools }, 'Tools'),
-                    showTools.value ? check('Show tool help', showHelp.value, value => { showHelp.value = value }) : null,
-                    showTools.value ? h('button', {
-                        type: 'button',
-                        class: 'btn btn-outline-info',
-                        onClick: () => {
-                            toolsPosition.value = toolsPosition.value === 'left' ? 'right' : 'left'
-                            if (typeof localStorage !== 'undefined') localStorage.setItem('channel-tools-position', toolsPosition.value)
-                        },
-                    }, `Tools: ${toolsPosition.value}`) : null,
-                    h('button', { type: 'button', class: 'btn btn-primary', onClick: showPlexLibrary }, '+'),
-                ]),
-                errorFor('programs'),
+            const panes = [
                 h('div', {
                     class: 'programming-panes',
+                    key: 'program-list',
                     ref: element => { programListViewport.value = element },
                     onScroll: event => updateCurrentStartIndex(event.currentTarget),
                     style: { maxHeight: `${programListHeight.value}rem`, overflow: 'auto' },
@@ -1294,7 +1268,7 @@ module.exports = {
                     programRows(channel.programs.slice(programWindow.start, programWindow.end), false, programWindow.start),
                     h('div', { style: { height: `${programWindow.offsetBottom}px` }, 'aria-hidden': 'true' }),
                 ]),
-                showTools.value ? h('div', { class: `row tools-pane ${toolsPosition.value === 'left' ? 'reverse' : ''}` }, [
+                showTools.value ? h('div', { class: 'tools-pane', key: 'program-tools' }, [
                     advancedTools.value ? h('div', { class: 'col-12' }, [
                         input('Episodes per show block:', blockCount.value, value => { blockCount.value = Number(value) }, { type: 'number', min: 1, max: 10 }),
                         check('Randomize block order', randomizeBlockShuffle.value, value => { randomizeBlockShuffle.value = value }),
@@ -1339,6 +1313,40 @@ module.exports = {
                                 ? h(ToolHelp, { tool: title, visible: showHelp.value }) : null,
                         ])),
                 ]) : null,
+            ]
+            if (toolsPosition.value === 'left') panes.reverse()
+            return h('div', { class: 'modal-body channel-programming-body', key: 'programming' }, [
+                h('div', { class: 'form-row' }, [
+                    input('Programming Start:', dateInputValue(channel.startTime), value => {
+                        channel.startTime = parseDateInput(value)
+                        refreshDuration()
+                    }, { type: 'datetime-local' }),
+                    h('label', { class: 'form-group' }, ['Programming End:', h('input', {
+                        class: 'form-control', type: 'datetime-local', disabled: true, value: dateInputValue(endTime.value),
+                    })]),
+                    errorFor('startTime'),
+                ]),
+                h('div', { class: 'flex-container editor-toolbar' }, [
+                    h('b', `Total: ${channel.programs.length}`),
+                    hasFlex.value ? h('span', `Flex Lists: ${channel.fillerCollections.length}; Fallback: ${channel.offlineMode}`) : null,
+                    h('span', { class: 'flex-pull-right' }),
+                    h('button', { type: 'button', class: 'btn btn-secondary', onClick: toggleTools }, 'Tools'),
+                    showTools.value ? check('Show tool help', showHelp.value, value => { showHelp.value = value }) : null,
+                    showTools.value ? h('button', {
+                        type: 'button',
+                        class: 'btn btn-outline-info',
+                        onClick: () => {
+                            toolsPosition.value = toolsPosition.value === 'left' ? 'right' : 'left'
+                            if (typeof localStorage !== 'undefined') localStorage.setItem('channel-tools-position', toolsPosition.value)
+                        },
+                    }, `Tools: ${toolsPosition.value}`) : null,
+                    h('button', { type: 'button', class: 'btn btn-primary', onClick: showPlexLibrary }, '+'),
+                ]),
+                errorFor('programs'),
+                h('div', {
+                    class: 'programming-workspace',
+                    style: { '--programming-list-height': `${programListHeight.value}rem` },
+                }, panes),
                 h('div', [
                     h('button', { type: 'button', onClick: () => {
                         programListHeight.value = Math.min(64, programListHeight.value + 1)
