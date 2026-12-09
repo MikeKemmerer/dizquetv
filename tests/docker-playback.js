@@ -213,7 +213,9 @@ async function main() {
         api('/api/ffmpeg-settings', 'PUT', {
             ...settings, threads: 1, targetResolution: '320x180',
             videoEncoder: 'mpeg2video', audioEncoder: 'mp2', maxFPS: 24,
-            logFfmpeg: true, disablePreludes: true,
+            logFfmpeg: true, disablePreludes: false,
+            normalizeVideoCodec: true, normalizeAudioCodec: true,
+            normalizeResolution: true, normalizeAudio: true,
         });
         api('/api/channel', 'POST', {
             number: 9999, name: 'Isolated synthetic validation',
@@ -231,17 +233,18 @@ async function main() {
             probe(`/validation/media/${endpoint}.ts`);
             await noTranscoders();
             console.log(`PASS: actual app /${endpoint} synthetic picture + tone playback, decode and disconnect cleanup.`);
+            ffmpeg('-ss', '1', '-i', `/validation/media/${endpoint}.ts`, '-vf', 'crop=2:2,format=rgb24',
+                '-frames:v', '1', '-f', 'rawvideo', `/validation/media/${endpoint}-pixel.rgb`);
+            node(`
+                const assert = require('assert');
+                const pixel = require('fs').readFileSync('/validation/media/${endpoint}-pixel.rgb');
+                assert.ok(pixel.length >= 3 && pixel[1] > 70 && pixel[1] > pixel[0] * 2 && pixel[1] > pixel[2] * 2,
+                    'App /${endpoint} must advance to the generated green image, not loop its loading screen');
+            `);
         }
-        ffmpeg('-i', '/validation/media/stream.ts', '-vf', 'crop=2:2,format=rgb24',
-            '-frames:v', '1', '-f', 'rawvideo', '/validation/media/pixel.rgb');
-        node(`
-            const assert = require('assert');
-            const pixel = require('fs').readFileSync('/validation/media/pixel.rgb');
-            assert.ok(pixel[1] > 70 && pixel[1] > pixel[0] * 2 && pixel[1] > pixel[2] * 2,
-                'App output must show the generated green image, not an error screen');
-        `);
-        console.log('PASS: decoded app output matches the generated green image (not just any valid video).');
+        console.log('PASS: decoded direct and concatenated output advances to the generated green image.');
         const logs = docker(['logs', owner]).stdout;
+        assert.ok(logs.includes('About to play loading stream'), 'Expected the concat loading prelude to be exercised');
         assert.ok(logs.includes('About to play offline stream'), 'Expected real app offline player');
         assert.ok(!/About to play error stream|Replacing failed stream|Fallback to error stream|FFMPEG ERROR/.test(logs),
             'Error fallback must not masquerade as successful media playback');
