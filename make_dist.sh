@@ -1,4 +1,9 @@
 #!/bin/sh
+# The legacy targets below embed Node 12, which cannot run the current runtime
+# dependencies. Do not publish executables that would fail on startup.
+echo "Standalone Nexe builds are unavailable: the legacy targets embed Node 12, but this release requires Node >=22.12.0." >&2
+exit 1
+
 MODE=${1:-all}
 WIN64=dizquetv-win-x64.exe
 WIN32=dizquetv-win-x86.exe

@@ -4,7 +4,7 @@
   "description": "Create LiveTV channels from your Plex media",
   "main": "index.js",
   "scripts": {
-    "test": "node tests/regression.js && node tests/api-clients.js && node tests/version-vue.js && node tests/vue-player-library.js && node tests/vue-guide.js && node tests/vue-schedules.js && node tests/vue-collections.js && node tests/vue-channel.js && node tests/vue-channel-ondemand.js && node tests/vue-channel-children.js && node tests/vue-channel-help.js && node tests/vue-channels.js && node tests/vue-plex-library.js && node tests/vue-notifications.js && node tests/vue-shell.js && node tests/vue-entrypoint.js && node tests/vue-migration-data-tools.js && node tests/vue-migration-programming.js && node web/vue/settings/components.test.js",
+    "test": "node tests/regression.js && node tests/api-clients.js && node tests/version-vue.js && node tests/vue-player-library.js && node tests/vue-guide.js && node tests/vue-schedules.js && node tests/vue-collections.js && node tests/vue-channel.js && node tests/vue-channel-ondemand.js && node tests/vue-channel-children.js && node tests/vue-channel-help.js && node tests/vue-channels.js && node tests/vue-plex-library.js && node tests/vue-notifications.js && node tests/vue-shell.js && node tests/vue-entrypoint.js && node tests/vue-migration-data-tools.js && node tests/vue-migration-programming.js && node tests/hdhr-discovery.js && node tests/i18next-compatibility.js && node web/vue/settings/components.test.js",
     "start": "node index.js",
     "build": "browserify ./web/app.js -o ./web/public/bundle.js",
     "dev-client": "watchify ./web/app.js -o ./web/public/bundle.js",
@@ -22,13 +22,13 @@
     "express": "4.22.3",
     "express-fileupload": "1.6.0",
     "express-rate-limit": "6.7.0",
-    "i18next": "^20.6.1",
+    "i18next": "26.3.4",
     "i18next-http-backend": "^4.1.2",
     "i18next-http-middleware": "^3.1.4",
     "JSONStream": "1.3.5",
     "merge": "2.1.1",
     "node-graceful-shutdown": "1.1.6",
-    "node-ssdp": "^4.0.0",
+    "node-ssdp": "6.0.0",
     "quickselect": "2.0.0",
     "random-js": "2.1.0",
     "unzipper": "^0.12.5",
@@ -55,5 +55,8 @@
     "plugins": [
       "@babel/plugin-transform-class-properties"
     ]
+  },
+  "engines": {
+    "node": ">=22.12.0"
   }
 }

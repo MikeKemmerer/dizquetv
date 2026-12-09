@@ -289,11 +289,17 @@ app.use('/' + bootstrap, express.static(path.join(process.env.DATABASE, bootstra
 
 app.use(video.router( channelService, fillerDB, db, programmingService, activeChannelService, programPlayTimeDB  ))
 app.use(hdhr.router)
+let hdhrStart = null
+let shuttingDown = false
 app.listen(process.env.PORT, () => {
     console.log(`HTTP server running on port: http://*:${process.env.PORT}`)
     let hdhrSettings = db['hdhr-settings'].find()[0]
-    if (hdhrSettings.autoDiscovery === true)
-        hdhr.ssdp.start()
+    if (hdhrSettings.autoDiscovery === true && !shuttingDown) {
+        hdhrStart = Promise.resolve().then(() => hdhr.ssdp.start()).then(() => true, (err) => {
+            console.error("Unable to start HDHR discovery", err)
+            return false
+        })
+    }
 })
 
 function initDB(db, channelDB) {
@@ -408,4 +414,9 @@ onShutdown("active-channels", [], async() => {
 
 onShutdown("video", [], async() => {
     await video.shutdown();
+} );
+onShutdown("hdhr", [], async() => {
+    shuttingDown = true
+    if (hdhrStart && await hdhrStart)
+        await hdhr.ssdp.stop()
 } );

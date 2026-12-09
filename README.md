@@ -18,7 +18,7 @@ EPG (Guide Information) data is stored to `.dizquetv/xmltv.xml`
 - Ease of setup for xteve and Plex playback by mocking a HDHR server.
 - Configure your channels once, and play them just the same in any of the other devices.
 - Customize your channels and what they play. Make them display their logo while they play. Play filler content (&quot;commercials&quot;, music videos, prerolls, channel branding videos) at specific times to pad time.
-- Docker image and prepackage binaries for Windows, Linux and Mac.
+- Docker images; standalone binary builds are currently unavailable in this fork.
 - Supports nvidia for hardware encoding, including in docker.
 - Select media (desired programs and commercials) across multiple Plex servers
 - Includes a WEB TV Guide where you can even play channels in your desktop by using your local media player.
@@ -54,12 +54,18 @@ EPG (Guide Information) data is stored to `.dizquetv/xmltv.xml`
 <img src="https://raw.githubusercontent.com/vexorian/dizquetv/main/docs/plex-stream.png" width="500">
 
 ## Development
-Building/Packaging Binaries: (uses `browserify`, `babel` and `pkg`)
+This fork requires Node.js 22.12.0 or newer; the container images use Node 24.
+Build and run from source:
 ```
+npm ci
 npm run build
-npm run compile
-npm run package
+npm start
 ```
+
+The legacy Nexe packaging script targets Node 12, which cannot run the
+current dependencies. `npm run package` fails explicitly until a supported
+standalone packaging path is verified. Existing standalone binaries are not
+upgraded by this change.
 
 Live Development: (using `nodemon` and `watchify`)
 ```
