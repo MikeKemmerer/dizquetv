@@ -627,6 +627,7 @@ div.programming-programs div.list-group-item {
 }
 .tools-pane .channel-tool > .btn {
   max-inline-size: 100%;
+  min-block-size: var(--ui-control-size);
   white-space: normal;
 }
 @container programming-editor (inline-size >= 88rem) {
@@ -634,7 +635,7 @@ div.programming-programs div.list-group-item {
     flex-basis: 50%;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0 var(--ui-gap);
+    gap: var(--ui-gap);
     align-content: start;
   }
 }

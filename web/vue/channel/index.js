@@ -1301,6 +1301,24 @@ module.exports = {
                     ], slideDuration.value, value => { slideDuration.value = Number(value) }, 'Slide amount:'),
                 ],
             } : {}
+            const groupedActions = new Map([
+                ['Sort TV Shows', 'Sort Release Dates'],
+                ['Remove Duplicates', 'Remove Flex', 'Remove Specials', 'Remove Shows…', 'Remove All'],
+                ['Balance Shows', 'Tweak Weights…'],
+                ['Add Flex…', 'Add Redirect…'],
+                ['Random Shuffle', 'Cyclic Shuffle'],
+                ['Save Episode Positions', 'Recover Episode Positions'],
+                ['Rewind', 'Forward'],
+                ['Time Slots…', 'Random Slots…'],
+                ['Re-evaluate Time Slots', 'Re-evaluate Random Slots'],
+            ].flatMap(titles => titles.map(title => [title, titles[0]])))
+            const toolGroups = []
+            for (const button of visibleButtons) {
+                const key = groupedActions.get(button[0]) || button[0]
+                const previous = toolGroups[toolGroups.length - 1]
+                if (previous && previous.key === key) previous.buttons.push(button)
+                else toolGroups.push({ key, buttons: [button] })
+            }
             const panes = [
                 h('div', {
                     class: 'programming-panes',
@@ -1314,9 +1332,10 @@ module.exports = {
                     h('div', { style: { height: `${programWindow.offsetBottom}px` }, 'aria-hidden': 'true' }),
                 ]),
                 showTools.value ? h('div', { class: 'tools-pane', key: 'program-tools' }, [
-                    ...visibleButtons.map(([title, action]) =>
-                        h('div', { class: 'channel-tool', key: title }, [
-                            toolOptions[title] ? h('div', { class: 'channel-tool-options' }, toolOptions[title]) : null,
+                    ...toolGroups.map(group =>
+                        h('div', { class: 'channel-tool', key: group.key }, [
+                            toolOptions[group.key] ? h('div', { class: 'channel-tool-options' }, toolOptions[group.key]) : null,
+                            ...group.buttons.flatMap(([title, action]) => [
                             h('button', {
                             class: 'btn btn-sm btn-warning',
                             type: 'button',
@@ -1330,6 +1349,7 @@ module.exports = {
                             }, title),
                             title !== 'Recover Episode Positions' && title !== 'Forward'
                                 ? h(ToolHelp, { tool: title, visible: showHelp.value }) : null,
+                            ]),
                         ])),
                 ]) : null,
             ]
