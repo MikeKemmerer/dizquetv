@@ -1,0 +1,255 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const http = require('node:http')
+const os = require('node:os')
+const path = require('node:path')
+const { build } = require('esbuild')
+const unzipper = require('unzipper')
+
+const root = path.resolve(__dirname, '..')
+const syntheticToken = 'synthetic-token-not-a-credential'
+const movie = {
+    type: 'movie', title: 'Synthetic Film', key: '/library/metadata/1',
+    ratingKey: '1', thumb: '/poster', duration: 3600000, year: 2020,
+    Media: [{ Part: [{ key: '/synthetic/media', file: '/synthetic/film.mkv' }] }]
+}
+
+async function run() {
+    // Chromium and Playwright get an owned scratch directory and never touch app data.
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dizquetv-browser-test-'))
+    const previousTmp = process.env.TMPDIR
+    process.env.TMPDIR = scratch
+    const { chromium } = require('playwright')
+    let server, context
+    const channels = new Map()
+    const writes = []
+    const guideRequests = []
+    const plexRequests = []
+    const unexpected = []
+    const blocked = []
+    const pageErrors = []
+    try {
+        const bundle = await build({
+            entryPoints: [path.join(root, 'web/app.js')], bundle: true, write: false,
+            platform: 'browser', conditions: ['browser'], mainFields: ['browser', 'main'],
+            alias: { vue: 'vue/dist/vue.esm-bundler.js' },
+            define: {
+                __VUE_OPTIONS_API__: 'true', __VUE_PROD_DEVTOOLS__: 'false',
+                __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false'
+            }
+        })
+        const archives = await Promise.all(['bootstrap-4.4.1-dist', 'fontawesome-free-5.15.4-web']
+            .map(name => unzipper.Open.file(path.join(root, 'resources', `${name}.zip`))))
+        let origin
+        server = http.createServer(async (req, res) => {
+            const url = new URL(req.url, origin)
+            const send = (status, data, type = 'application/json') => {
+                res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store' })
+                res.end(type === 'application/json' && !Buffer.isBuffer(data) ? JSON.stringify(data) : data)
+            }
+            const pathname = url.pathname
+            try {
+                if (pathname === '/bundle.js') return send(200, bundle.outputFiles[0].contents, 'text/javascript')
+                if (pathname === '/version.js') return send(200, '', 'text/javascript')
+                if (pathname === '/api/events') { res.writeHead(204); return res.end() }
+                if (pathname === '/api/channelNumbers') return send(200, [...channels.keys()])
+                if (pathname === '/api/ffmpeg-settings') return send(200, { targetResolution: '1920x1080' })
+                if (pathname === '/api/fillers') return send(200, [])
+                if (pathname === '/api/plex-servers') {
+                    return send(200, [{ name: 'Synthetic Plex', uri: origin, accessToken: syntheticToken }])
+                }
+                if (pathname === '/api/channel' && ['POST', 'PUT'].includes(req.method)) {
+                    let body = ''
+                    for await (const chunk of req) {
+                        body += chunk
+                        if (body.length > 1000000) throw new Error('Request body too large')
+                    }
+                    const channel = JSON.parse(body)
+                    writes.push({ method: req.method, channel: structuredClone(channel) })
+                    channels.set(Number(channel.number), structuredClone(channel))
+                    return send(200, channel)
+                }
+                const channelPath = pathname.match(/^\/api\/channel\/(description|programless|programs)\/(\d+)$/)
+                if (channelPath) {
+                    const channel = channels.get(Number(channelPath[2]))
+                    if (!channel) return send(404, { error: 'Missing synthetic channel' })
+                    if (channelPath[1] === 'programs') return send(200, channel.programs)
+                    if (channelPath[1] === 'description') {
+                        return send(200, { number: channel.number, name: channel.name, icon: channel.icon })
+                    }
+                    const { programs, ...rest } = channel
+                    return send(200, rest)
+                }
+                if (pathname === '/api/guide/status') {
+                    return send(200, { lastUpdate: 1, channelNumbers: [...channels.keys()] })
+                }
+                const guidePath = pathname.match(/^\/api\/guide\/channels\/(\d+)$/)
+                if (guidePath) {
+                    const channel = channels.get(Number(guidePath[1]))
+                    const from = new Date(url.searchParams.get('dateFrom'))
+                    const to = new Date(url.searchParams.get('dateTo'))
+                    guideRequests.push({ from: from.getTime(), to: to.getTime() })
+                    return send(200, {
+                        number: channel.number, name: channel.name, icon: channel.icon,
+                        programs: [{ start: new Date(from.getTime() - 60000).toISOString(),
+                            stop: new Date(to.getTime() + 60000).toISOString(), title: movie.title }]
+                    })
+                }
+                const plex = {
+                    '/library/sections': { Directory: [{ key: '1', title: 'Synthetic Movies', composite: '/art', type: 'movie' }] },
+                    '/library/sections/1/genre': { Directory: [] },
+                    '/playlists': { Metadata: [] },
+                    '/library/sections/1/all': { librarySectionID: '1', viewGroup: 'movie', Metadata: [movie] },
+                    '/library/sections/1/collections': { Metadata: [] }
+                }
+                if (Object.hasOwn(plex, pathname)) {
+                    plexRequests.push(pathname)
+                    assert.equal(req.headers['x-plex-token'], syntheticToken)
+                    return send(200, { MediaContainer: plex[pathname] })
+                }
+                const archived = archives.flatMap(archive => archive.files)
+                    .find(entry => entry.type === 'File' && entry.path === pathname.slice(1))
+                if (archived) {
+                    const type = pathname.endsWith('.css') ? 'text/css' : 'application/octet-stream'
+                    return send(200, await archived.buffer(), type)
+                }
+                const resource = {
+                    '/custom.css': 'default-custom.css', '/favicon.svg': 'favicon.svg',
+                    '/images/dizquetv.png': 'dizquetv.png'
+                }[pathname]
+                if (resource) {
+                    return send(200, fs.readFileSync(path.join(root, 'resources', resource)),
+                        pathname.endsWith('.css') ? 'text/css' : 'application/octet-stream')
+                }
+                const relative = pathname === '/' ? 'index.html' : pathname.slice(1)
+                const base = path.join(root, 'web/public')
+                const file = path.resolve(base, relative)
+                if (file.startsWith(base + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile()) {
+                    const ext = path.extname(file)
+                    const type = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json' }[ext] || 'application/octet-stream'
+                    return send(200, fs.readFileSync(file), type)
+                }
+                unexpected.push(`${req.method} ${pathname}`)
+                return send(404, { error: 'Unexpected request' })
+            } catch (error) {
+                unexpected.push(`${req.method} ${pathname}: ${error.message}`)
+                if (!res.headersSent) send(500, { error: 'Fixture error' })
+                else res.destroy()
+            }
+        })
+        await new Promise((resolve, reject) => {
+            server.once('error', reject)
+            server.listen(0, '127.0.0.1', resolve)
+        })
+        origin = `http://127.0.0.1:${server.address().port}`
+        const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ||
+            (fs.existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined)
+        context = await chromium.launchPersistentContext(path.join(scratch, 'profile'), {
+            headless: true, executablePath, timeout: 30000, serviceWorkers: 'block',
+            args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']
+        })
+        context.setDefaultTimeout(10000)
+        context.setDefaultNavigationTimeout(15000)
+        await context.route('**/*', route => {
+            const url = route.request().url()
+            if (new URL(url).origin === origin) return route.continue()
+            blocked.push(url)
+            return route.abort()
+        })
+        const page = context.pages()[0] || await context.newPage()
+        page.on('pageerror', error => pageErrors.push(error.message))
+        await page.goto(`${origin}/#!/channels`)
+        await page.getByText('No channels found.', { exact: false }).waitFor()
+        await page.getByRole('button', { name: 'Create channel' }).click()
+        const editor = page.locator('.modal').filter({ hasText: 'Create Channel' }).first()
+        await editor.locator('#channelNumber').fill('7')
+        await editor.locator('#channelName').fill('Synthetic Channel')
+        assert.equal(await editor.getByRole('button', { name: 'Add Channel' }).isDisabled(), true)
+        await editor.getByRole('button', { name: 'Programming', exact: true }).click()
+        await editor.getByRole('button', { name: '+', exact: true }).click()
+        const library = page.getByRole('dialog', { name: 'Library' })
+        await library.locator('.plex-panel button').filter({ hasText: 'Synthetic Movies' }).first().click()
+        await library.locator('.plex-panel button').filter({ hasText: 'Synthetic Film (2020)' }).first().click()
+        await library.getByText('Selected Items').waitFor()
+        await library.locator('ul').filter({ hasText: 'Synthetic Film' }).last().waitFor()
+        await library.getByRole('button', { name: 'Done', exact: true }).click()
+        await editor.getByText('Total: 1', { exact: true }).waitFor()
+        await editor.getByRole('button', { name: 'Add Channel', exact: true }).click()
+        await page.getByRole('button', { name: 'Synthetic Channel', exact: true }).waitFor()
+        assert.equal(writes.length, 1)
+        assert.equal(writes[0].method, 'POST')
+        assert.equal(Number(writes[0].channel.number), 7)
+        assert.equal(writes[0].channel.programs[0].title, movie.title)
+        assert.equal(writes[0].channel.programs[0].serverKey, 'Synthetic Plex')
+        assert.equal(writes[0].channel.programs[0].file, '/synthetic/film.mkv')
+
+        await page.reload()
+        await page.getByRole('button', { name: 'Synthetic Channel', exact: true }).click()
+        const edit = page.locator('.modal').filter({ hasText: 'Update Channel' }).first()
+        await edit.getByRole('button', { name: 'Properties', exact: true }).click()
+        assert.equal(await edit.locator('#channelName').inputValue(), 'Synthetic Channel')
+        await edit.locator('#channelName').fill('Synthetic Edited')
+        await edit.getByRole('button', { name: 'Programming', exact: true }).click()
+        await edit.getByText('Total: 1', { exact: true }).waitFor()
+        await edit.getByText('Synthetic Film', { exact: false }).first().waitFor()
+        await edit.getByRole('button', { name: 'Update Channel', exact: true }).click()
+        await page.getByRole('button', { name: 'Synthetic Edited', exact: true }).waitFor()
+        assert.equal(writes.length, 2)
+        assert.equal(writes[1].method, 'PUT')
+        assert.equal(writes[1].channel.name, 'Synthetic Edited')
+        assert.equal(writes[1].channel.programs[0].title, movie.title)
+        await page.reload()
+        await page.getByRole('button', { name: 'Synthetic Edited', exact: true }).waitFor()
+
+        await page.goto(`${origin}/#!/guide`)
+        await page.getByText('Synthetic Film', { exact: true }).first().waitFor()
+        const row = page.locator('tr').filter({ has: page.locator('td[title="7 - Synthetic Edited"]') })
+        await row.hover()
+        assert.equal(await row.locator('a.play-channel').getAttribute('href'), '/media-player/7.m3u')
+        assert.equal(guideRequests[0].to - guideRequests[0].from, 190 * 60000)
+        await Promise.all([
+            page.waitForResponse(response => response.url().includes('/api/guide/channels/7')),
+            page.getByTitle('Zoom in').first().click()
+        ])
+        assert(guideRequests.some(request => request.to - request.from === 100 * 60000))
+
+        await page.goto(`${origin}/#!/player`)
+        await page.locator('select#channel').selectOption('7')
+        const urlInput = page.locator('input[readonly]').last()
+        assert.equal(await urlInput.inputValue(), `${origin}/video?channel=7`)
+        assert.equal(await page.locator('a.player-button').getAttribute('href'), './media-player/7.m3u')
+        for (const [endpoint, suffix] of [['m3u8', 'fast/'], ['radio', 'radio/']]) {
+            await page.locator('select#endpoint').selectOption(endpoint)
+            assert.equal(await urlInput.inputValue(), `${origin}/${endpoint}?channel=7`)
+            assert.equal(await page.locator('a.player-button').getAttribute('href'), `./media-player/${suffix}7.m3u`)
+        }
+        assert.deepEqual(plexRequests, [
+            '/library/sections', '/library/sections/1/genre', '/playlists',
+            '/library/sections/1/all', '/library/sections/1/collections'
+        ])
+        assert.deepEqual(unexpected, [])
+        assert.deepEqual(blocked, [])
+        assert.deepEqual(pageErrors, [])
+        console.log('Browser behavior checks passed (channel, Plex browse, guide, player)')
+    } catch (error) {
+        console.error('Fixture diagnostics:', { plexRequests, unexpected, blocked, pageErrors })
+        throw error
+    } finally {
+        try {
+            if (context) await context.close()
+        } finally {
+            try {
+                if (server) {
+                    server.closeAllConnections()
+                    await new Promise(resolve => server.close(resolve))
+                }
+            } finally {
+                if (previousTmp === undefined) delete process.env.TMPDIR
+                else process.env.TMPDIR = previousTmp
+                fs.rmSync(scratch, { recursive: true, force: true })
+            }
+        }
+    }
+}
+
+run().catch(error => { console.error(error); process.exitCode = 1 })

@@ -90,6 +90,46 @@ The application still exposes its API, configuration, streaming, and Plex-manage
 
 ## Verification
 
+### PR validation follow-up
+
+The following opt-in commands complement `npm test`; they use synthetic data.
+They do not require production credentials or services.
+
+- `npm run test:browser` — passed in headless Chromium: channel creation, Plex
+  library selection, save/edit/reload, guide navigation and player link
+  generation against a loopback mock. It does not play media in the browser or
+  test a real Plex server. Install Chromium with `npx playwright install
+  --with-deps chromium` where necessary.
+- `npm run test:migration` — three tests passed: synthetic version 805
+  idempotence, version 802 upgrade and API round trips using the actual router
+  and services. XMLTV settings were checked for migration preservation, not
+  API updates. These fixtures are not a substitute for testing a private backup.
+- `npm run test:scale` — passed with 40,000 synthetic programs through the Vue
+  schedule editor and channel save serialization, without a timing threshold.
+  The editor handoff is mocked. A separate real time-slot service check uses
+  all 40,000 inputs and verifies a deterministic one-day result of 719 episodes;
+  it does not generate all 40,000 or establish full-size DOM performance.
+- `npm run test:container` — passed a local Docker build and network-isolated
+  application startup. Generated picture and audio were streamed through
+  `/stream` and `/video`, decoded and checked, including FFmpeg process cleanup
+  after disconnect and persistence across a container restart. CPU only; GPU
+  acceleration remains untested. No ports were published and no image pushed.
+- `npm run test:package` and `npm run test:package:all` — passed Linux archive
+  and synthetic startup verification and macOS/Windows archive structure and
+  checksum checks. These longer checks must be run before releases; actual
+  Windows/macOS startup and hardware-specific paths remain unverified.
+- `npm ci --no-audit --no-fund`, `npm test`, `npm run build`, `npm run compile`,
+  and `npm audit --audit-level=info` — passed; the audit reported zero
+  vulnerabilities at this run. Clean audit output does not establish security.
+
+`docs/pr-validation.workflow.txt` is a **non-executable proposal**, not an
+active workflow. It defines the requested read-only, non-publishing jobs and
+fails on any npm audit finding (there are no approved exceptions). Workflow
+write permission remains unavailable; repository owners must authorize and
+install the reviewed workflow and verify successful job names on `main`.
+The existing release workflow still refers to obsolete Nexe filenames and must
+not be treated as a verified release path.
+
 Initial state:
 
 - `node --version`: v22.23.5 in the disposable development environment; Docker builder/runtime image Node is v24.23.0; the provided actual-instance baseline is Node 12.16.2.
