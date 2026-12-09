@@ -9,11 +9,15 @@ The requested `vMAJOR.MINOR.PATCH-beta.N` tag must match both the npm version
 and application version. It reruns all six validation jobs and all-platform
 packaging before a separate job can publish anything.
 
-The publishing job creates only an explicitly versioned CPU linux/amd64 image
-at `ghcr.io/mikekemmerer/dizquetv`, portable application archives, a loadable
-container archive, and a GitHub prerelease with SHA-256 checksums. No `latest`,
+The publishing job creates a CPU linux/amd64 container archive, portable
+application archives, and a GitHub prerelease with SHA-256 checksums. The
+`publish-registry` input additionally publishes an explicitly versioned image
+at `ghcr.io/mikekemmerer/dizquetv`; leave it off when package write
+authorization is unavailable. A requested registry push still fails the job
+if it is denied; registry errors are never silently ignored. No `latest`,
 `edge` or development tags are published. The bundled container archive is
-also available if the new GHCR package initially requires authentication.
+also works without registry publication or authentication. Release notes
+distinguish a registry digest from a local image ID.
 Use the image digest or release checksums when deploying.
 
 The inherited upstream automatic DockerHub and legacy executable publishing

@@ -8,6 +8,10 @@ on:
         required: true
         type: string
         default: v2.0.0-beta.1
+      publish-registry:
+        description: Also publish to GHCR (requires package write authorization)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -83,7 +87,9 @@ jobs:
             --tag "$IMAGE:$VERSION" .
           docker save "$IMAGE:$VERSION" | gzip > "dist/dizquetv-$VERSION-linux-amd64-image.tar.gz"
           (cd dist && sha256sum "dizquetv-$VERSION-linux-amd64-image.tar.gz" > "dizquetv-$VERSION-linux-amd64-image.tar.gz.sha256")
+          docker inspect --format '{{.Id}}' "$IMAGE:$VERSION" > dist/container-image-id.txt
       - name: Publish versioned image to fork registry
+        if: inputs.publish-registry
         run: |
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker push "$IMAGE:$VERSION"
@@ -96,7 +102,11 @@ jobs:
             printf 'Personal dizqueTV fork beta; use a separate configuration copy and parallel port.\n\n'
             printf 'Commit: `%s`\n\n' "$GITHUB_SHA"
             printf 'Container: `%s:%s`\n\n' "$IMAGE" "$VERSION"
-            printf 'Registry digest: `%s`\n\n' "$(cat dist/container-image-digest.txt)"
+            if [ -f dist/container-image-digest.txt ]; then
+              printf 'Registry digest: `%s`\n\n' "$(cat dist/container-image-digest.txt)"
+            else
+              printf 'Registry publication was not requested. Install the checksummed container archive instead; its local image ID is `%s`.\n\n' "$(cat dist/container-image-id.txt)"
+            fi
             printf 'All six validation checks and all-platform archive checks passed before publication. Native Windows/macOS execution and NVIDIA/GPU acceleration remain unverified. This does not establish full live Plex compatibility.\n\n'
             printf 'Portable archives contain Node, not FFmpeg. The linux/amd64 container archive includes FFmpeg and can be installed with `gzip -dc IMAGE.tar.gz | docker load` after checking its SHA-256 file.\n\n'
             printf 'Disable tuner discovery and automatic Plex updates in the copied beta configuration before first start. Never share a writable production data directory. No `latest` tag was published.\n'
@@ -107,4 +117,4 @@ jobs:
             --title "$VERSION" \
             --prerelease --latest=false \
             --notes-file "$RUNNER_TEMP/beta-release-notes.md" \
-            dist/dizquetv-*.tar.gz dist/dizquetv-*.zip dist/*.sha256 dist/container-image-digest.txt
+            dist/dizquetv-*.tar.gz dist/dizquetv-*.zip dist/*.sha256 dist/container-image-*.txt
