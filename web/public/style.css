@@ -1,4 +1,8 @@
 :root {
+  --ui-gap: .5rem;
+  --ui-space: 1rem;
+  --ui-section: 1.5rem;
+  --ui-control-size: 2rem;
   --guide-text :  #F0F0f0;
   --guide-header-even:  #423cd4ff;
   --guide-header-odd: #262198ff;
@@ -132,7 +136,7 @@ table.tvguide {
 }
 .tvguide .program .sub-title {
   white-space: nowrap;
-  font-weight: 300;
+  font-weight: 400;
 }
 
 .tvguide button {
@@ -140,13 +144,7 @@ table.tvguide {
   padding-right: 0.1em;
 }
 
-.tvguide th button {
-  min-width: 20%;
-  max-width: 24%;
-}
-
-
-.tvguide th {
+.tvguide thead th {
   position: sticky;
   top: 0;
   bottom: 0;
@@ -193,11 +191,6 @@ table.tvguide {
   vertical-align: middle;
 }
 
-.tvguide td.channel-icon img {
-  max-height: 95%;
-  max-width:99%
-}
-
 
 .tvguide th.even {
   background: var(--guide-header-even);
@@ -223,19 +216,13 @@ table.tvguide {
   background: var(--guide-color-d) ;
 }
 
-.tvguide td .play-channel {
-  top:25%;
-  left:12.5%;
-  width:75%;
-  height:75%
-}
-
 .tv-guide-now {
   width:0.2em;
   height: 100%;
   position: absolute;
   background: #FFFF0040;
   top:0;
+  pointer-events: none;
 }
 
 .stealth-channel td img {
@@ -295,8 +282,8 @@ div.programming-programs div.list-group-item {
   height: 1.5rem;
 }
 .channel-editor-modal-big {
-  width:1200px;
-  min-width: 98%;
+  width: calc(100% - 1rem);
+  max-width: 75rem;
 }
 
 /* Safari */
@@ -394,4 +381,221 @@ div.programming-programs div.list-group-item {
 
 .list-group-item .library-item-hover:hover {
   background: #D0D0FF
+}
+
+.app-shell {
+  padding: var(--ui-space);
+}
+.page-heading,
+.app-navigation {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--ui-space);
+  margin-block-end: var(--ui-space);
+}
+.page-heading > :is(h1, h5, h6) {
+  margin: 0;
+}
+.app-header h1 {
+  max-inline-size: 100%;
+  overflow-wrap: break-word;
+}
+.action-group,
+.editor-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ui-gap);
+}
+.app-navigation {
+  margin-block-end: var(--ui-section);
+}
+.app-navigation a,
+.community-links a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ui-gap);
+  min-block-size: var(--ui-control-size);
+  min-inline-size: var(--ui-control-size);
+}
+.app-menu a {
+  padding-inline: var(--ui-gap);
+}
+.app-menu [aria-current="page"] {
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: .25em;
+}
+:is(.action-group, .settings-route) .btn,
+.editor-toolbar > .btn,
+.channel-editor-dialog :is(.modal-header, .modal-footer) .btn {
+  min-block-size: var(--ui-control-size);
+  min-inline-size: var(--ui-control-size);
+}
+.action-group .btn {
+  max-inline-size: 100%;
+  white-space: normal;
+}
+.app-shell > :is(.channels-route, .settings-route) {
+  padding-inline: 0;
+}
+.guide-scroll,
+.table-scroll {
+  max-inline-size: 100%;
+  overflow: auto;
+}
+.guide-grid {
+  position: relative;
+  min-inline-size: 48rem;
+}
+.guide-grid .tvguide {
+  margin-block-end: 0;
+}
+.tvguide .guide-channel-row > td {
+  height: 4rem;
+  padding-block: var(--ui-gap);
+}
+.guide-logo,
+.guide-program {
+  block-size: 3rem;
+  overflow: hidden;
+}
+.guide-logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.guide-identity {
+  display: grid;
+  grid-template-columns: 3rem minmax(0, 1fr);
+  align-items: center;
+  gap: var(--ui-gap);
+}
+.guide-logo img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+}
+.guide-program {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  line-height: 1.5rem;
+}
+.tvguide .program {
+  padding-inline: var(--ui-gap);
+}
+.tvguide td .play-channel {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: .25rem;
+  inline-size: 100%;
+  min-block-size: 3rem;
+  padding: 0;
+  color: inherit;
+}
+.tvguide .play-channel .fa {
+  font-size: .75rem;
+}
+.tvguide .play-channel:hover {
+  text-decoration: underline;
+}
+.tvguide .play-channel:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+.app-shell :is(button, input, select, a):focus-visible {
+  outline: 2px solid var(--guide-header-odd);
+  outline-offset: 2px;
+}
+:is(.app-navigation a, .community-links a, .guide-scroll, .table-scroll):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.guide-route > .guide-controls {
+  margin-block-start: var(--ui-space);
+}
+.channels-route > .table {
+  table-layout: fixed;
+}
+.channels-route :is(th, td):is(:first-child, :nth-child(2)) {
+  width: 4rem;
+}
+.channels-route :is(th, td):last-child {
+  width: 3rem;
+}
+.channels-route td img {
+  max-inline-size: 4rem;
+  object-fit: contain;
+}
+.channels-route td .btn-link {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.settings-route > .nav-tabs {
+  margin-block-end: var(--ui-section);
+}
+.settings-route select,
+.settings-route .form-control,
+.channel-editor-dialog .form-control {
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: var(--ui-control-size);
+  font-size: 1rem;
+}
+.settings-route select {
+  display: block;
+}
+.channel-editor-dialog .modal-header {
+  flex-wrap: wrap;
+  gap: var(--ui-space);
+}
+.channel-editor-dialog .modal-header .nav {
+  flex: 1 1 32rem;
+}
+.channel-editor-dialog .modal-title {
+  min-inline-size: 0;
+  overflow-wrap: break-word;
+}
+.channel-editor-dialog .form-row {
+  gap: var(--ui-space);
+  margin-inline: 0;
+}
+.channel-editor-dialog .form-row > .form-group {
+  flex: 1 1 16rem;
+  min-inline-size: 0;
+}
+.channel-editor-dialog .modal-body > .form-group {
+  display: block;
+}
+.channel-editor-dialog .modal-body > img {
+  max-inline-size: 100%;
+  object-fit: contain;
+}
+.channel-editor-dialog .editor-toolbar {
+  margin-block: var(--ui-space);
+}
+.channel-editor-dialog .tools-pane {
+  margin-inline: 0;
+}
+.channel-editor-dialog .modal-footer {
+  gap: var(--ui-gap);
+}
+.channel-editor-dialog .modal-footer > * {
+  margin: 0;
+}
+.channel-editor-dialog .editor-actions {
+  margin-inline-start: auto;
+}
+@media (pointer: coarse) {
+  :root {
+    --ui-control-size: 3rem;
+  }
 }

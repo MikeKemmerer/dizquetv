@@ -9,11 +9,11 @@ const plexOptions = {
 const template = `
 <section>
   <h5>{{ t('settings_server.title') }}</h5>
-  <h6>{{ t('settings_server.servers') }}
-    <button class="pull-right btn btn-sm btn-success" :disabled="isProcessing" @click="addPlexServer">{{ t('settings_server.sign_server') }}</button>
-  </h6>
+  <div class="page-heading"><h6>{{ t('settings_server.servers') }}</h6>
+    <button class="btn btn-sm btn-success" :disabled="isProcessing" @click="addPlexServer">{{ t('settings_server.sign_server') }}</button>
+  </div>
   <div v-if="isProcessing" class="text-info">{{ addingServer || t('settings_server.minutes_to_sign_plex') }}</div>
-  <table class="table">
+  <div class="table-scroll" tabindex="0" role="region" :aria-label="t('settings_server.servers')"><table class="table">
     <thead><tr><th>{{ t('settings_server.name') }}</th><th>{{ t('settings_server.uri') }}</th><th>{{ t('settings_server.ui_route') }}</th><th>{{ t('settings_server.backend_route') }}</th><th></th></tr></thead>
     <tbody>
       <tr v-if="serversPending"><td colspan="5"><span class="loader"></span></td></tr>
@@ -28,11 +28,11 @@ const template = `
       <tr v-if="isAnyUIBad()"><td colspan="5" class="text-center text-danger small">{{ t('settings_server.ui_bad') }}</td></tr>
       <tr v-if="isAnyBackendBad()"><td colspan="5" class="text-center text-danger small">{{ t('settings_server.server_bad') }}</td></tr>
     </tbody>
-  </table>
-  <hr><h6>{{ t('settings_server.plex_transcoder_settings') }}
-    <button class="pull-right btn btn-sm btn-success" @click="updateSettings(settings)">{{ t('settings_server.update') }}</button>
-    <button class="pull-right btn btn-sm btn-warning" @click="resetSettings(settings)">{{ t('settings_server.reset_options') }}</button>
-  </h6><hr>
+  </table></div>
+  <hr><div class="page-heading"><h6>{{ t('settings_server.plex_transcoder_settings') }}</h6><div class="action-group">
+    <button class="btn btn-sm btn-warning" @click="resetSettings(settings)">{{ t('settings_server.reset_options') }}</button>
+    <button class="btn btn-sm btn-success" @click="updateSettings(settings)">{{ t('settings_server.update') }}</button>
+  </div></div><hr>
   <div v-if="settings" class="row">
     <div class="col-sm-3 form-group"><input id="debugLogging" type="checkbox" v-model="settings.debugLogging"><label for="debugLogging">{{ t('settings_server.debug_logging') }}</label>
       <label>{{ t('settings_server.paths') }}</label><select v-model="settings.streamPath"><option v-for="o in pathOptions" :key="o.id" :value="o.id">{{ o.description }}</option></select></div>

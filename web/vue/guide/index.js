@@ -47,8 +47,6 @@ module.exports = {
         const localeVersion = ref(0)
         const colspanPercent = ref(87 / 190)
         const channelColspan = ref(28)
-        const channelNumberColspan = ref(10)
-        const channelIconColspan = ref(18)
         let lastUpdate = -1
         let refreshHandle = null
         let nowHandle = null
@@ -62,8 +60,6 @@ module.exports = {
             const channelWidth = 13
             colspanPercent.value = (100 - channelWidth) / (duration.value / MINUTE)
             channelColspan.value = Math.floor(channelWidth / colspanPercent.value)
-            channelNumberColspan.value = Math.floor(5 / colspanPercent.value)
-            channelIconColspan.value = channelColspan.value - channelNumberColspan.value
         }
 
         function updateJustNow() {
@@ -325,16 +321,17 @@ module.exports = {
 
         function controlButton(icon, action, disabled, label) {
             return h('button', {
-                class: 'btn btn-sm btn-primary',
+                class: 'btn btn-sm btn-outline-secondary',
                 disabled,
                 type: 'button',
                 title: label,
+                'aria-label': label,
                 onClick: action
-            }, [h('span', { class: `fa ${icon}` })])
+            }, [h('span', { class: `fa ${icon}`, 'aria-hidden': 'true' })])
         }
 
-        function navHeader() {
-            return h('th', { colspan: channelColspan.value, class: 'guidenav even' }, [
+        function navigation() {
+            return h('div', { class: 'guide-controls action-group', role: 'group', 'aria-label': 'Guide controls' }, [
                 controlButton('fa-search-plus', zoomIn, !zoomInEnabled(), 'Zoom in'),
                 controlButton('fa-search-minus', zoomOut, !zoomOutEnabled(), 'Zoom out'),
                 controlButton('fa-arrow-left', back, !enableBack.value, 'Earlier'),
@@ -351,35 +348,43 @@ module.exports = {
         }
 
         function headerRow(key) {
-            return h('tr', { key }, [navHeader(), ...timeHeaders()])
+            return h('tr', { key }, [
+                h('th', { colspan: channelColspan.value, class: 'even' }, 'Channel'),
+                ...timeHeaders()
+            ])
         }
 
         function channelRow(number, index) {
             const channel = channels.value[number] || {}
             const rowClass = index % 2 === 0 ? 'even' : 'odd'
             const cells = [
-                h('td', { title: channel.altTitle, class: 'even channel-number', colspan: channelNumberColspan.value }, [
-                    h('div', [
-                        channel.mouse
-                            ? h('a', {
-                                role: 'button',
-                                href: `/media-player/${number}.m3u`,
-                                title: translate(
-                                    'guide.attempt_to_play_channel',
-                                    { title: channel.altTitle || number },
-                                    `Attempt to play channel ${channel.altTitle || number}`
-                                ),
-                                class: 'btn btn-sm btn-outline-primary play-channel'
-                            }, [h('span', { class: 'fa fa-play' })])
-                            : h('span', String(channel.number === undefined ? number : channel.number))
+                h('td', { title: channel.altTitle, class: 'even channel-number', colspan: channelColspan.value }, [
+                    h('div', { class: 'guide-identity' }, [
+                        h('a', {
+                            role: 'button',
+                            href: `/media-player/${number}.m3u`,
+                            title: translate(
+                                'guide.attempt_to_play_channel',
+                                { title: channel.altTitle || number },
+                                `Attempt to play channel ${channel.altTitle || number}`
+                            ),
+                            class: 'btn btn-sm play-channel',
+                            'aria-label': translate(
+                                'guide.attempt_to_play_channel',
+                                { title: channel.altTitle || number },
+                                `Attempt to play channel ${channel.altTitle || number}`
+                            )
+                        }, [
+                            h('span', String(channel.number === undefined ? number : channel.number)),
+                            h('span', { class: 'fa fa-play', 'aria-hidden': 'true' })
+                        ]),
+                        h('div', { class: 'guide-logo' }, [
+                            channel.icon ? h('img', {
+                                src: channel.icon,
+                                alt: channel.name || ''
+                            }) : null
+                        ])
                     ])
-                ]),
-                h('td', { title: channel.altTitle, class: 'even channel-icon', colspan: channelIconColspan.value }, [
-                    channel.icon ? h('img', {
-                        src: channel.icon,
-                        alt: channel.name || '',
-                        onClick: () => { channel.mouse = true }
-                    }) : null
                 ])
             ]
             if (channel.loading) {
@@ -395,19 +400,19 @@ module.exports = {
                         class: classes,
                         key: `program-${number}-${programIndex}`
                     }, [
-                        h('div', { class: 'show-title' }, program.showTitle || ''),
-                        h('div', { class: 'sub-title' }, [
-                            program.subTitle || '',
-                            h('span', { class: 'episodeTitle' }, program.episodeTitle || '')
+                        h('div', { class: 'guide-program' }, [
+                            h('div', { class: 'show-title' }, program.showTitle || ''),
+                            h('div', { class: 'sub-title' }, [
+                                program.subTitle || '',
+                                h('span', { class: 'episodeTitle' }, program.episodeTitle || '')
+                            ])
                         ])
                     ]))
                 }
             }
             return h('tr', {
                 key: `channel-${number}`,
-                class: rowClass,
-                onMouseover: () => { channel.mouse = true },
-                onMouseleave: () => { channel.mouse = false }
+                class: `guide-channel-row ${rowClass}`
             }, cells)
         }
 
@@ -437,23 +442,30 @@ module.exports = {
 
         return () => {
             localeVersion.value
-            return h('div', { class: 'container-fluid' }, [
-                h('h5', translate('guide.title', undefined, 'Guide')),
-                h('div', { style: { padding: '0', position: 'relative' } }, [
-                    h('table', {
-                        class: 'table tvguide',
-                        style: { 'column-width': `${colspanPercent.value}%` }
-                    }, [
-                        h('tbody', [
-                            headerRow('header-top'),
-                            ...channelNumbers.value.map(channelRow),
-                            headerRow('header-bottom')
-                        ])
-                    ]),
-                    showNow.value
-                        ? h('div', { class: 'tv-guide-now', style: { left: `${nowPosition.value}%` } })
-                        : null
-                ])
+            return h('div', { class: 'guide-route' }, [
+                h('div', { class: 'page-heading' }, [
+                    h('h5', { id: 'guide-title' }, translate('guide.title', undefined, 'Guide')),
+                    navigation()
+                ]),
+                h('div', {
+                    class: 'guide-scroll', tabindex: 0, role: 'region',
+                    'aria-labelledby': 'guide-title'
+                }, [
+                    h('div', { class: 'guide-grid' }, [
+                        h('table', {
+                            class: 'table tvguide',
+                            style: { 'column-width': `${colspanPercent.value}%` }
+                        }, [
+                            h('thead', [headerRow('header-top')]),
+                            h('tbody', channelNumbers.value.map(channelRow)),
+                            h('tfoot', [headerRow('header-bottom')])
+                        ]),
+                        showNow.value
+                            ? h('div', { class: 'tv-guide-now', style: { left: `${nowPosition.value}%` } })
+                            : null
+                    ])
+                ]),
+                navigation()
             ])
         }
     }

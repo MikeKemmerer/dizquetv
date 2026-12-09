@@ -182,12 +182,10 @@ async function run() {
         assert(find(root, (item) => item.text === 'Synthetic episode'))
         assert(find(root, (item) => item.type === 'div' && item.props.class === 'tv-guide-now'))
 
-        const channelRow = find(root, (item) => item.type === 'tr' && item.props.onMouseover)
-        channelRow.props.onMouseover()
-        await vue.nextTick()
         const playLink = find(root, (item) => item.type === 'a' && item.props.href === '/media-player/2.m3u')
         assert(playLink)
         assert.strictEqual(playLink.props.title, 'Reproducir 2 - Synthetic 2')
+        assert.strictEqual(playLink.props['aria-label'], 'Reproducir 2 - Synthetic 2')
         locale = 'fr'
         i18next.emit('languageChanged')
         await vue.nextTick()

@@ -1267,7 +1267,7 @@ module.exports = {
                     })]),
                     errorFor('startTime'),
                 ]),
-                h('div', { class: 'flex-container' }, [
+                h('div', { class: 'flex-container editor-toolbar' }, [
                     h('b', `Total: ${channel.programs.length}`),
                     hasFlex.value ? h('span', `Flex Lists: ${channel.fillerCollections.length}; Fallback: ${channel.offlineMode}`) : null,
                     h('span', { class: 'flex-pull-right' }),
@@ -1590,7 +1590,7 @@ module.exports = {
                         : tab.value === 'epg' ? epgTab()
                             : tab.value === 'ffmpeg' ? ffmpegTab() : onDemandTab()
             return h('div', { class: 'modal', style: { display: props.visible ? 'block' : 'none', backgroundColor: 'rgba(0,0,0,.5)' } }, [
-                h('div', { class: `modal-dialog modal-xl ${showTools.value ? 'channel-editor-modal-big' : ''}` }, [
+                h('div', { class: `modal-dialog modal-xl channel-editor-dialog ${showTools.value ? 'channel-editor-modal-big' : ''}` }, [
                     h('div', { class: 'modal-content' }, [
                         h('div', { class: 'modal-header' }, [
                             h('ul', { class: 'nav nav-tabs' }, [
@@ -1607,13 +1607,15 @@ module.exports = {
                             error.value.any ? h('span', { class: 'text-danger' }, 'There were errors. Please review the form.') : null,
                             !channel.programs.length && tab.value !== 'programming'
                                 ? h('span', { class: 'text-info' }, 'Use the Programming tab to add programs.') : null,
-                            h('button', { class: 'btn btn-sm btn-link', type: 'button', onClick: () => finish() }, 'Cancel'),
-                            h('button', {
-                                class: 'btn btn-sm btn-primary',
-                                type: 'button',
-                                disabled: saving.value || !channel.programs.length,
-                                onClick: () => finish(channel),
-                            }, isNewChannel.value ? 'Add Channel' : 'Update Channel'),
+                            h('div', { class: 'action-group editor-actions' }, [
+                                h('button', { class: 'btn btn-sm btn-link', type: 'button', onClick: () => finish() }, 'Cancel'),
+                                h('button', {
+                                    class: 'btn btn-sm btn-primary',
+                                    type: 'button',
+                                    disabled: saving.value || !channel.programs.length,
+                                    onClick: () => finish(channel),
+                                }, isNewChannel.value ? 'Add Channel' : 'Update Channel'),
+                            ]),
                         ]),
                     ]),
                 ]),

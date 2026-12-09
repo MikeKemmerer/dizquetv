@@ -1,10 +1,10 @@
 const setNumberInput = require('./number-input');
 const template = `
 <section>
-  <h5>{{ t('settings_xmltv.title') }}
-    <button class="pull-right btn btn-sm btn-success" @click="updateSettings(settings)">{{ t('settings_xmltv.update') }}</button>
-    <button class="pull-right btn btn-sm btn-warning" @click="resetSettings(settings)">{{ t('settings_xmltv.reset_options') }}</button>
-  </h5>
+  <div class="page-heading"><h5>{{ t('settings_xmltv.title') }}</h5><div class="action-group">
+    <button class="btn btn-sm btn-warning" @click="resetSettings(settings)">{{ t('settings_xmltv.reset_options') }}</button>
+    <button class="btn btn-sm btn-success" @click="updateSettings(settings)">{{ t('settings_xmltv.update') }}</button>
+  </div></div>
   <h6>{{ t('settings_xmltv.output_path') }}</h6>
   <input class="form-control form-control-sm" v-model="settings.file" readonly>
   <small class="form-text text-muted">{{ t('settings_xmltv.output_path_note') }}</small><br>

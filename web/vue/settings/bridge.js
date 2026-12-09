@@ -60,7 +60,7 @@ function createSettingsPage(options = {}) {
             });
             return () => {
                 const active = tabs.find(tab => tab[0] === selected.value);
-                return h('div', { class: 'container' }, [
+                return h('div', { class: 'container settings-route' }, [
                     h('ul', { class: 'nav nav-tabs' }, tabs.map(([id, label]) =>
                         h('li', { class: 'nav-item', key: id }, [
                             h('button', {
@@ -70,7 +70,6 @@ function createSettingsPage(options = {}) {
                             }, label)
                         ])
                     )),
-                    h('br'),
                     active ? h(active[2], {
                         key: active[0],
                         dizquetv,

@@ -101,29 +101,33 @@ function createShell(options) {
                 default: page = h('div', { class: 'alert alert-danger', role: 'alert' }, 'Unknown route.')
                 }
                 const menu = ['guide', 'channels', 'library', 'player', 'settings', 'version']
-                return h('div', { class: 'container-fluid' }, [
-                    h('h1', [
-                        h('a', { href: '#!/guide' }, [h('img', { id: 'dizquetv-logo', src: 'images/dizquetv.png', alt: 'logo' })]),
-                        ' dizqueTV',
-                        ...[
-                            ['https://github.com/vexorian/dizquetv', 'Git Repository', 'fab fa-github text-sm'],
-                            ['https://www.reddit.com/r/dizqueTV', 'Subreddit', 'fab fa-reddit'],
-                            ['https://discord.gg/bgD9XdDvZE', 'Discord', 'fab fa-discord']
-                        ].map(([href, title, icon]) => h('small', { class: 'pull-right', style: { padding: '5px' } }, [
-                            h('a', { href, title }, [h('span', { class: icon })])
-                        ]))
-                    ]),
-                    ...menu.flatMap((id, index) => [
-                        index ? ' - ' : '',
-                        h('a', { href: `#!/${id}` }, t(`topMenu.${id}`))
-                    ]),
-                    h('span', { class: 'pull-right' }, [
-                        h('span', { style: { marginRight: '15px' } }, [
-                            h('a', { href: '/api/xmltv.xml' }, ['XMLTV ', h('span', { class: 'far fa-file-code' })])
+                return h('div', { class: 'container-fluid app-shell' }, [
+                    h('header', { class: 'app-header page-heading' }, [
+                        h('h1', [
+                            h('a', { href: '#!/guide' }, [h('img', { id: 'dizquetv-logo', src: 'images/dizquetv.png', alt: 'logo' })]),
+                            ' dizqueTV'
                         ]),
-                        h('span', [h('a', { href: '/api/channels.m3u' }, ['M3U ', h('span', { class: 'far fa-file-video' })])])
+                        h('div', { class: 'action-group community-links' }, [
+                            ...[
+                                ['https://github.com/vexorian/dizquetv', 'Git Repository', 'fab fa-github text-sm'],
+                                ['https://www.reddit.com/r/dizqueTV', 'Subreddit', 'fab fa-reddit'],
+                                ['https://discord.gg/bgD9XdDvZE', 'Discord', 'fab fa-discord']
+                            ].map(([href, title, icon]) =>
+                                h('a', { href, title, 'aria-label': title }, [h('span', { class: icon, 'aria-hidden': 'true' })]))
+                        ])
                     ]),
-                    h('hr'),
+                    h('nav', { class: 'app-navigation', 'aria-label': 'Main navigation' }, [
+                        h('div', { class: 'action-group app-menu' }, menu.map(id =>
+                            h('a', {
+                                href: `#!/${id}`,
+                                'aria-current': route.value.path === `/${id}` ? 'page' : null
+                            }, t(`topMenu.${id}`))
+                        )),
+                        h('div', { class: 'action-group' }, [
+                            h('a', { href: '/api/xmltv.xml' }, ['XMLTV ', h('span', { class: 'far fa-file-code', 'aria-hidden': 'true' })]),
+                            h('a', { href: '/api/channels.m3u' }, ['M3U ', h('span', { class: 'far fa-file-video', 'aria-hidden': 'true' })])
+                        ])
+                    ]),
                     page,
                     Notifications ? h(Notifications, { dizquetv: clients.dizquetv }) :
                         h('div', { class: 'alert alert-warning', role: 'status' }, 'Event notifications are not installed.')
