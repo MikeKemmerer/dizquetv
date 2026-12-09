@@ -57,10 +57,14 @@ app.directive('plexServerEdit',  require('./directives/plex-server-edit'))
 app.directive('channelConfig',  require('./directives/channel-config'))
 app.directive('timeSlotsScheduleEditor',  require('./directives/time-slots-schedule-editor'))
 app.directive('randomSlotsScheduleEditor',  require('./directives/random-slots-schedule-editor'))
+app.directive('vueVersion', require('./version-vue'))
+const vueRoutes = require('./vue/routes')
+app.directive('vuePlayer', vueRoutes.playerDirective)
+app.directive('vueLibrary', vueRoutes.libraryDirective)
+app.directive('vueGuide', vueRoutes.guideDirective)
 
 app.controller('settingsCtrl',  require('./controllers/settings'))
 app.controller('channelsCtrl',  require('./controllers/channels'))
-app.controller('versionCtrl',  require('./controllers/version'))
 app.controller('libraryCtrl',  require('./controllers/library'))
 app.controller('guideCtrl',  require('./controllers/guide'))
 app.controller('playerCtrl',  require('./controllers/player'))
@@ -86,20 +90,16 @@ app.config(function ($routeProvider) {
         controller: 'customShowsCtrl'
     })
     .when("/library", {
-        templateUrl: "views/library.html",
-        controller: 'libraryCtrl'
+        templateUrl: "views/library.html"
     })
     .when("/guide", {
-        templateUrl: "views/guide.html",
-        controller: 'guideCtrl'
+        templateUrl: "views/guide.html"
     })
     .when("/player", {
-        templateUrl: "views/player.html",
-        controller: 'playerCtrl'
+        templateUrl: "views/player.html"
     })
     .when("/version", {
-        templateUrl: "views/version.html",
-        controller: 'versionCtrl'
+        templateUrl: "views/version.html"
     })
     .otherwise({
         redirectTo: "guide"

@@ -1,4 +1,25 @@
-module.exports = function ($http, $q) {
+function toJson(value) {
+    if (typeof value === 'undefined') return undefined;
+    return JSON.stringify(value, (key, item) => {
+        if (key.startsWith('$$')) return undefined;
+        if (item && item.window === item) return '$WINDOW';
+        if (item && typeof window !== 'undefined' && window.document === item) return '$DOCUMENT';
+        if (item && item.$evalAsync && item.$watch) return '$SCOPE';
+        return item;
+    });
+}
+
+// request accepts an HTTP config and returns a promise for {data, status}.
+function createClient(request, defer) {
+    const $http = (config) => request(config);
+    $http.get = (url) => request.get ? request.get(url) : request({ method: 'GET', url });
+    const $q = {
+        defer: defer || (() => {
+            let resolve, reject;
+            const promise = new Promise((ok, fail) => { resolve = ok; reject = fail; });
+            return { promise, resolve, reject };
+        })
+    };
     return {
         getVersion: () => {
             return $http.get('/api/version').then((d) => { return d.data })
@@ -56,7 +77,7 @@ module.exports = function ($http, $q) {
             return $http({
                 method: 'PUT',
                 url: '/api/plex-settings',
-                data: angular.toJson(config),
+                data: toJson(config),
                 headers: { 'Content-Type': 'application/json; charset=utf-8' }
             }).then((d) => { return d.data })
         },
@@ -64,7 +85,7 @@ module.exports = function ($http, $q) {
             return $http({
                 method: 'POST',
                 url: '/api/plex-settings',
-                data: angular.toJson(config),
+                data: toJson(config),
                 headers: { 'Content-Type': 'application/json; charset=utf-8' }
             }).then((d) => { return d.data })
         },
@@ -75,7 +96,7 @@ module.exports = function ($http, $q) {
             return $http({
                 method: 'PUT',
                 url: '/api/ffmpeg-settings',
-                data: angular.toJson(config),
+                data: toJson(config),
                 headers: { 'Content-Type': 'application/json; charset=utf-8' }
             }).then((d) => { return d.data })
         },
@@ -83,7 +104,7 @@ module.exports = function ($http, $q) {
             return $http({
                 method: 'POST',
                 url: '/api/ffmpeg-settings',
-                data: angular.toJson(config),
+                data: toJson(config),
                 headers: { 'Content-Type': 'application/json; charset=utf-8' }
             }).then((d) => { return d.data })
         },
@@ -94,7 +115,7 @@ module.exports = function ($http, $q) {
             return $http({
                 method: 'PUT',
                 url: '/api/xmltv-settings',
-                data: angular.toJson(config),
+                data: toJson(config),
                 headers: { 'Content-Type': 'application/json; charset=utf-8' }
             }).then((d) => { return d.data })
         },
@@ -102,7 +123,7 @@ module.exports = function ($http, $q) {
             return $http({
                 method: 'POST',
                 url: '/api/xmltv-settings',
-                data: angular.toJson(config),
+                data: toJson(config),
                 headers: { 'Content-Type': 'application/json; charset=utf-8' }
             }).then((d) => { return d.data })
         },
@@ -113,7 +134,7 @@ module.exports = function ($http, $q) {
             return $http({
                 method: 'PUT',
                 url: '/api/hdhr-settings',
-                data: angular.toJson(config),
+                data: toJson(config),
                 headers: { 'Content-Type': 'application/json; charset=utf-8' }
             }).then((d) => { return d.data })
         },
@@ -121,7 +142,7 @@ module.exports = function ($http, $q) {
             return $http({
                 method: 'POST',
                 url: '/api/hdhr-settings',
-                data: angular.toJson(config),
+                data: toJson(config),
                 headers: { 'Content-Type': 'application/json; charset=utf-8' }
             }).then((d) => { return d.data })
         },
@@ -153,7 +174,7 @@ module.exports = function ($http, $q) {
             return $http({
                 method: 'POST',
                 url: '/api/channel',
-                data: angular.toJson(channel),
+                data: toJson(channel),
                 headers: { 'Content-Type': 'application/json; charset=utf-8' }
             }).then((d) => { return d.data })
         },
@@ -177,7 +198,7 @@ module.exports = function ($http, $q) {
             return $http({
                 method: 'PUT',
                 url: '/api/channel',
-                data: angular.toJson(channel),
+                data: toJson(channel),
                 headers: { 'Content-Type': 'application/json; charset=utf-8' }
             }).then((d) => { return d.data })
         },
@@ -185,7 +206,7 @@ module.exports = function ($http, $q) {
             return $http({
                 method: 'DELETE',
                 url: '/api/channel',
-                data: angular.toJson(channel),
+                data: toJson(channel),
                 headers: { 'Content-Type': 'application/json; charset=utf-8' }
             }).then((d) => { return d.data })
         },
@@ -207,7 +228,7 @@ module.exports = function ($http, $q) {
             return (await $http({
                 method: "POST",
                 url : `/api/filler/${id}`,
-                data: angular.toJson(filler),
+                data: toJson(filler),
                 headers: { 'Content-Type': 'application/json; charset=utf-8' }
             }) ).data;
         },
@@ -216,7 +237,7 @@ module.exports = function ($http, $q) {
             return (await $http({
                 method: "PUT",
                 url : `/api/filler`,
-                data: angular.toJson(filler),
+                data: toJson(filler),
                 headers: { 'Content-Type': 'application/json; charset=utf-8' }
             }) ).data;
         },
@@ -251,7 +272,7 @@ module.exports = function ($http, $q) {
         return (await $http({
             method: "POST",
             url : `/api/show/${id}`,
-            data: angular.toJson(show),
+            data: toJson(show),
             headers: { 'Content-Type': 'application/json; charset=utf-8' }
         }) ).data;
         },
@@ -260,7 +281,7 @@ module.exports = function ($http, $q) {
         return (await $http({
             method: "PUT",
             url : `/api/show`,
-            data: angular.toJson(show),
+            data: toJson(show),
             headers: { 'Content-Type': 'application/json; charset=utf-8' }
         }) ).data;
         },
@@ -369,3 +390,8 @@ module.exports = function ($http, $q) {
 
     }
 }
+
+module.exports = function ($http, $q) {
+    return createClient($http, () => $q.defer());
+};
+module.exports.createClient = createClient;

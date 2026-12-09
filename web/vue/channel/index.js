@@ -1,0 +1,1508 @@
+const { h, onBeforeUnmount, onMounted, reactive, ref, watch } = require('vue')
+
+const MAX_CHANNEL_NUMBER = 9999
+const MAX_PROGRAMS = 50000
+const MINUTE = 60000
+const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
+const PAD_TIME_OPTIONS = Object.freeze([
+    { key: 'allowed', id: -1, description: 'Allowed start times', allow5: false },
+    { key: '30', id: 30, description: ':00, :30', allow5: false },
+    { key: '15', id: 15, description: ':00, :15, :30, :45', allow5: false },
+    { key: '60', id: 60, description: ':00', allow5: false },
+    { key: '20', id: 20, description: ':00, :20, :40', allow5: false },
+    { key: '10', id: 10, description: ':00, :10, :20, ..., :50', allow5: false },
+    { key: '5', id: 5, description: ':00, :05, :10, ..., :55', allow5: false },
+    { key: '60-5', id: 60, description: ':00, :05', allow5: true },
+    { key: '30-5', id: 30, description: ':00, :05, :30, :35', allow5: true },
+])
+
+const CHANNEL_CHILD_CONTRACT = Object.freeze({
+    programConfig: {
+        props: ['visible', 'program'],
+        emits: ['done'],
+        done: 'done(program | null)',
+    },
+    flexConfig: {
+        props: ['visible', 'offlineTitle', 'program'],
+        emits: ['done'],
+        done: 'done({ durationSeconds } | null)',
+    },
+    frequencyTweak: {
+        props: ['visible', 'programs', 'message', 'modified'],
+        emits: ['done'],
+        done: 'done(frequencies | null)',
+    },
+    removeShows: {
+        props: ['visible', 'programInfos', 'deleted'],
+        emits: ['done'],
+        done: 'done(showIds | null)',
+    },
+    plexLibrary: {
+        props: ['limit', 'height', 'visible', 'positionChoice'],
+        emits: ['finish'],
+        finish: 'finish(programs, insertPoint)',
+    },
+    channelRedirect: {
+        props: ['visible', 'formTitle', 'program'],
+        emits: ['done'],
+        done: 'done(program | null)',
+    },
+    timeSlotsScheduleEditor: {
+        props: ['dizquetv', 'getShowData', 'linker', 'onDone'],
+        linker: 'linker(api) where api.startDialog(programs, limit, backup, instant)',
+        done: 'onDone({ programs, startTime, schedule } | null)',
+    },
+    randomSlotsScheduleEditor: {
+        props: ['dizquetv', 'getShowData', 'linker', 'onDone'],
+        linker: 'linker(api) where api.startDialog(programs, limit, backup, instant)',
+        done: 'onDone({ programs, startTime, schedule } | null)',
+    },
+})
+
+const CHANNEL_CONFIG_DEPENDENCIES = Object.freeze({
+    dizquetv: 'API client with channel, filler, ffmpeg-settings, and image-upload methods used by the editor.',
+    getShowData: 'Program metadata classifier; required to preserve show-specific sorting and frequency tools.',
+    commonProgramTools: 'Shared program ordering/deduplication/shuffle helpers used by programming tools.',
+    childComponents: 'Optional injected Vue ports keyed by CHANNEL_CHILD_CONTRACT; schedule ports use linker/startDialog.',
+})
+
+function clone(value) {
+    if (value === undefined) return undefined
+    return JSON.parse(JSON.stringify(value))
+}
+
+function defaultWatermark() {
+    return {
+        enabled: false,
+        position: 'bottom-right',
+        width: 10,
+        verticalMargin: 0,
+        horizontalMargin: 0,
+        duration: 0,
+    }
+}
+
+function makeDefaultChannel(channels, baseUrl, now = new Date()) {
+    const channel = {
+        programs: [],
+        watermark: defaultWatermark(),
+        fillerCollections: [],
+        guideFlexPlaceholder: '',
+        fillerRepeatCooldown: 30 * MINUTE,
+        fallback: [],
+        guideMinimumDurationSeconds: 5 * 60,
+        icon: `${baseUrl}/images/dizquetv.png`,
+        groupTitle: 'dizqueTV',
+        disableFillerOverlay: true,
+        iconWidth: 120,
+        iconDuration: 60,
+        iconPosition: '2',
+        startTime: new Date(now),
+        offlinePicture: `${baseUrl}/images/generic-offline-screen.png`,
+        offlineSoundtrack: '',
+        offlineMode: 'pic',
+        transcoding: { targetResolution: '' },
+        onDemand: { isOnDemand: false, modulo: 1 },
+    }
+    channel.startTime.setMilliseconds(0)
+    channel.startTime.setSeconds(0)
+    channel.startTime.setMinutes(channel.startTime.getMinutes() < 30 ? 0 : 30)
+    const sorted = (channels || []).filter(c => Number.isFinite(Number(c.number)))
+    channel.number = sorted.length ? Number(sorted[sorted.length - 1].number) + 1 : 1
+    channel.name = `Channel ${channel.number}`
+    return channel
+}
+
+function normalizeChannel(source, channels, baseUrl, now = new Date()) {
+    const isNew = source == null
+    const channel = isNew
+        ? makeDefaultChannel(channels, baseUrl, now)
+        : clone(source)
+    const missingFallback = !isNew && channel.fallback == null
+    channel.programs = Array.isArray(channel.programs) ? channel.programs : []
+    channel.fillerCollections = Array.isArray(channel.fillerCollections) ? channel.fillerCollections : []
+    channel.fallback = Array.isArray(channel.fallback) ? channel.fallback : []
+    if (isNew) {
+        channel.fillerRepeatCooldownMinutes = Number(channel.fillerRepeatCooldown || 0) / MINUTE
+        channel.fillerCollections.forEach(filler => { filler.cooldownMinutes = Number(filler.cooldown || 0) / MINUTE })
+        return { channel, isNew, originalNumber: undefined }
+    }
+
+    const originalNumber = channel.number
+    channel.watermark = { ...defaultWatermark(), ...(channel.watermark || {}) }
+    if (!channel.groupTitle) channel.groupTitle = 'dizqueTV'
+    if (channel.fillerRepeatCooldown === undefined) channel.fillerRepeatCooldown = 30 * MINUTE
+    channel.fillerRepeatCooldownMinutes = Number(channel.fillerRepeatCooldown || 0) / MINUTE
+    channel.fillerCollections.forEach(filler => {
+        filler.cooldownMinutes = Number(filler.cooldown || 0) / MINUTE
+    })
+    if (channel.offlinePicture === undefined) {
+        channel.offlinePicture = `${baseUrl}/images/generic-offline-screen.png`
+        channel.offlineSoundtrack = ''
+    }
+    if (missingFallback) {
+        channel.fallback = []
+        channel.offlineMode = 'pic'
+    }
+    if (channel.offlineMode === undefined) channel.offlineMode = 'pic'
+    if (channel.disableFillerOverlay === undefined) channel.disableFillerOverlay = true
+    if (channel.guideMinimumDurationSeconds === undefined ||
+        Number.isNaN(Number(channel.guideMinimumDurationSeconds))) {
+        channel.guideMinimumDurationSeconds = 5 * 60
+    }
+    if (!channel.transcoding || typeof channel.transcoding !== 'object') channel.transcoding = {}
+    if (channel.transcoding.targetResolution == null) channel.transcoding.targetResolution = ''
+    if (!channel.onDemand || typeof channel.onDemand !== 'object') channel.onDemand = {}
+    if (typeof channel.onDemand.isOnDemand !== 'boolean') channel.onDemand.isOnDemand = false
+    if (typeof channel.onDemand.modulo !== 'number') channel.onDemand.modulo = 1
+    channel.startTime = channel.startTime instanceof Date
+        ? new Date(channel.startTime)
+        : new Date(channel.startTime)
+    if (Number.isNaN(channel.startTime.getTime())) channel.startTime = new Date(now)
+
+    // Match the legacy editor's paused on-demand anchor handling and rotate the
+    // cycle to the currently playing program without changing its sequence.
+    let originalStart = channel.startTime.getTime()
+    if (channel.onDemand.isOnDemand && channel.onDemand.paused) {
+        originalStart = now.getTime() - Number(channel.onDemand.playedOffset || 0)
+        const modulo = Number(channel.onDemand.modulo)
+        const firstModulo = Number(channel.onDemand.firstProgramModulo)
+        if (modulo > 0 && Number.isFinite(firstModulo)) {
+            const remainder = originalStart % modulo
+            originalStart += remainder < firstModulo
+                ? firstModulo - remainder
+                : remainder > firstModulo ? modulo - (remainder - firstModulo) : 0
+        }
+    }
+    const total = channel.programs.reduce((sum, program) => sum + Number(program.duration || 0), 0)
+    if (total > 0) {
+        const elapsed = ((now.getTime() - originalStart) % total + total) % total
+        let accumulated = 0
+        let index = 0
+        for (; index < channel.programs.length; index++) {
+            const duration = Number(channel.programs[index].duration || 0)
+            if (accumulated + duration > elapsed) break
+            accumulated += duration
+        }
+        if (index >= channel.programs.length) index = 0
+        channel.programs = channel.programs.slice(index).concat(channel.programs.slice(0, index))
+        channel.startTime = new Date(now.getTime() - (elapsed - accumulated))
+    }
+    return { channel, isNew, originalNumber }
+}
+
+function decoratePrograms(channel) {
+    let elapsed = 0
+    let hasFlex = false
+    channel.programs.forEach((program, index) => {
+        program.start = new Date(channel.startTime.valueOf() + elapsed)
+        program.$index = index
+        elapsed += Number(program.duration || 0)
+        program.stop = new Date(channel.startTime.valueOf() + elapsed)
+        if (program.isOffline) hasFlex = true
+    })
+    channel.duration = elapsed
+    return { duration: elapsed, endTime: new Date(channel.startTime.valueOf() + elapsed), hasFlex }
+}
+
+function findCurrentProgramIndex(viewport) {
+    if (!viewport || typeof viewport.getBoundingClientRect !== 'function' ||
+        typeof viewport.querySelectorAll !== 'function') return 0
+    const bounds = viewport.getBoundingClientRect()
+    const top = bounds.top
+    const rows = Array.from(viewport.querySelectorAll('[data-program-index]'))
+    const firstVisible = rows.find(row => {
+        const rowBounds = row.getBoundingClientRect()
+        return rowBounds.bottom > top && (bounds.bottom === undefined || rowBounds.top < bounds.bottom)
+    })
+    if (!firstVisible) return 0
+    const index = Number(firstVisible.getAttribute('data-program-index'))
+    return Number.isInteger(index) && index >= 0 ? index : 0
+}
+
+function getProgramWindow(scrollTop, viewportHeight, programCount, rowHeight = 24, overscan = 5) {
+    const height = Number.isFinite(rowHeight) && rowHeight > 0 ? rowHeight : 24
+    const count = Math.max(0, Number(programCount) || 0)
+    const start = Math.max(0, Math.floor(Math.max(0, Number(scrollTop) || 0) / height) - overscan)
+    const visibleCount = Math.ceil(Math.max(0, Number(viewportHeight) || 0) / height) + 2 * overscan
+    const end = Math.min(count, start + Math.max(visibleCount, 2 * overscan + 1))
+    return {
+        start,
+        end,
+        offsetTop: start * height,
+        offsetBottom: (count - end) * height,
+        rowHeight: height,
+    }
+}
+
+function padSchedulePrograms(programs, startTime, paddingMinutes, allowFive = false) {
+    const modulus = Number(paddingMinutes) * MINUTE || HOUR
+    const regular = (programs || []).filter(program => !program.isOffline || program.type === 'redirect')
+    let time = new Date(startTime).getTime()
+    time -= time % modulus
+    const alignedStart = time
+    const result = []
+    regular.forEach((program, index) => {
+        result.push(program)
+        time += Number(program.duration || 0)
+        const minuteMark = time % modulus
+        let remainder = (modulus - minuteMark) % modulus
+        if ((index === regular.length - 1 && minuteMark !== 0) ||
+            (minuteMark >= 15000 && remainder >= 15000)) {
+            if (allowFive && minuteMark <= 5 * MINUTE) remainder = 5 * MINUTE - minuteMark
+            if (remainder > 0) {
+                result.push({ isOffline: true, duration: remainder })
+                time += remainder
+            }
+        }
+    })
+    return { programs: result, startTime: new Date(alignedStart) }
+}
+
+function cyclicShufflePrograms(programs, getShowData, shuffle) {
+    const items = shuffle(programs.slice())
+    const memory = {}
+    const grouped = new Map()
+    const counts = new Map()
+    items.forEach(program => {
+        const info = resolveShowInfo(program, getShowData)
+        if (!info.hasShow) return
+        if (memory[info.showId] === undefined) memory[info.showId] = info.order
+        const key = JSON.stringify({ id: info.showId, order: info.order })
+        const duplicate = counts.get(key) || 0
+        counts.set(key, duplicate + 1)
+        if (!grouped.has(info.showId)) grouped.set(info.showId, [])
+        grouped.get(info.showId).push({ duplicate, order: info.order, program })
+    })
+    const next = new Map()
+    grouped.forEach((group, showId) => {
+        group.sort((a, b) => a.duplicate - b.duplicate || a.order - b.order)
+        const start = group.findIndex(item => item.order == memory[showId])
+        next.set(showId, start < 0 ? 0 : start)
+    })
+    return items.map(program => {
+        const info = resolveShowInfo(program, getShowData)
+        if (!info.hasShow) return program
+        const group = grouped.get(info.showId)
+        const index = next.get(info.showId)
+        next.set(info.showId, (index + 1) % group.length)
+        return group[index].program
+    })
+}
+
+function channelForSave(channel, now = new Date()) {
+    const result = clone(channel)
+    if (result.startTime instanceof Date) result.startTime = result.startTime.toJSON()
+    result.fillerRepeatCooldown = Number(result.fillerRepeatCooldownMinutes) * MINUTE
+    delete result.fillerRepeatCooldownMinutes
+    result.fillerCollections = (result.fillerCollections || [])
+        .filter(filler => filler.id !== 'none')
+        .map(filler => {
+            const saved = { ...filler, cooldown: Number(filler.cooldownMinutes) * MINUTE }
+            delete saved.cooldownMinutes
+            delete saved.percentage
+            delete saved.options
+            return saved
+        })
+    result.programs = (result.programs || []).map(program => {
+        const saved = { ...program }
+        delete saved.$index
+        return saved
+    })
+    // Keep the UTC ISO value on the saved object, as Angular's JSON conversion
+    // did; don't mutate the user's editing model during save/validation.
+    if (!Number.isFinite(new Date(result.startTime).getTime())) result.startTime = now.toJSON()
+    return result
+}
+
+function validURL(url) {
+    return /^(ftp|http|https):\/\/[^ "]+$/.test(url)
+}
+
+function validateChannel(channel, channels, isNew, originalNumber, now = new Date()) {
+    const errors = {}
+    const usedNumbers = (channels || []).map(item => Number(item.number))
+    const numberText = channel.number == null ? '' : String(channel.number)
+    const number = Number.parseInt(numberText, 10)
+    const startTime = channel.startTime instanceof Date ? channel.startTime : new Date(channel.startTime)
+    if (numberText === '') errors.number = 'Select a channel number'
+    else if ((isNew || Number(channel.number) !== Number(originalNumber)) && usedNumbers.includes(number)) {
+        errors.number = 'Channel number already in use.'
+    } else if (!/^(([1-9][0-9]*)|(0))$/.test(numberText) || number < 0 || number > MAX_CHANNEL_NUMBER) {
+        errors.number = 'Invalid channel number.'
+    } else if (channel.name == null || channel.name === '') errors.name = 'Enter a channel name.'
+    else if (channel.icon !== '' && !validURL(channel.icon)) errors.icon = 'Please enter a valid image URL. Or leave blank.'
+    else if (channel.overlayIcon && !validURL(channel.icon)) errors.icon = 'Please enter a valid image URL. Cant overlay an invalid image.'
+    else if (Number.isNaN(startTime.getTime()) || startTime > now) {
+        errors.startTime = 'Start time must not be set in the future.'
+    } else if (!Array.isArray(channel.programs) || channel.programs.length === 0) {
+        errors.programs = 'No programs have been selected. Select at least one program.'
+    } else if (channel.watermark && channel.watermark.enabled && !validNumber(channel.watermark.width, 0.01, 100)) {
+        errors.watermark = 'Please include a valid watermark width.'
+    } else if (channel.watermark && channel.watermark.enabled && !validNumber(channel.watermark.verticalMargin, 0, 100)) {
+        errors.watermark = 'Please include a valid watermark vertical margin.'
+    } else if (channel.watermark && channel.watermark.enabled && !validNumber(channel.watermark.horizontalMargin, 0, 100)) {
+        errors.watermark = 'Please include a valid watermark horizontal margin.'
+    } else if (channel.watermark && channel.watermark.enabled &&
+        Number(channel.watermark.width) + Number(channel.watermark.horizontalMargin) > 100) {
+        errors.watermark = 'Horizontal margin + width should not exceed 100.'
+    } else if (channel.watermark && channel.watermark.enabled && !validNumber(channel.watermark.duration, 0)) {
+        errors.watermark = 'Please include a valid watermark duration.'
+    } else if (channel.offlineMode !== 'pic' && (!Array.isArray(channel.fallback) || channel.fallback.length === 0)) {
+        errors.fallback = 'Either add a fallback clip or change the fallback mode to Picture.'
+    }
+    const errorTab = errors.number || errors.name || errors.icon ? 'basic'
+        : errors.startTime || errors.programs ? 'programming'
+            : errors.watermark ? 'ffmpeg' : errors.fallback ? 'flex' : undefined
+    if (errorTab) errors.tab = errorTab
+    errors.any = Object.keys(errors).length > 0
+    return errors
+}
+
+function validNumber(value, lower, upper) {
+    if (value === null || value === undefined || value === '' || !Number.isFinite(Number(value))) return false
+    const number = Number(value)
+    return (lower === undefined || number >= lower) && (upper === undefined || number <= upper)
+}
+
+function dateInputValue(value) {
+    const date = value instanceof Date ? value : new Date(value)
+    if (Number.isNaN(date.getTime())) return ''
+    const local = new Date(date.getTime() - date.getTimezoneOffset() * MINUTE)
+    return local.toISOString().slice(0, 16)
+}
+
+function parseDateInput(value) {
+    return new Date(value)
+}
+
+function resolveShowInfo(program, getShowData) {
+    if (typeof getShowData !== 'function') return { hasShow: false }
+    return getShowData(program) || { hasShow: false }
+}
+
+module.exports = {
+    name: 'ChannelConfig',
+    CHANNEL_CHILD_CONTRACT,
+    props: {
+        visible: { type: Boolean, default: true },
+        channels: { type: Array, default: () => [] },
+        channel: { type: Object, default: null },
+        onDone: { type: Function, required: true },
+        dizquetv: { type: Object, required: true },
+        resolutionOptions: { type: Object, default: null },
+        getShowData: { type: Function, default: null },
+        commonProgramTools: { type: Object, default: null },
+        childComponents: { type: Object, default: () => ({}) },
+    },
+    emits: ['done', 'update:visible'],
+    setup(props, { emit, slots }) {
+        const protocol = typeof location !== 'undefined' && location.protocol ? location.protocol.slice(0, -1) : 'http'
+        const host = typeof location !== 'undefined' && location.host ? location.host : 'localhost'
+        const baseUrl = `${protocol}://${host}`
+        const initial = normalizeChannel(props.channel, props.channels, baseUrl)
+        const channel = reactive(initial.channel)
+        const isNewChannel = ref(initial.isNew)
+        const originalNumber = ref(initial.originalNumber)
+        const tab = ref(initial.isNew ? 'basic' : 'programming')
+        const error = ref({})
+        const saving = ref(false)
+        const showTools = ref(false)
+        const advancedTools = ref(false)
+        const showHelp = ref(false)
+        const selectedProgram = ref(null)
+        const selectedOffline = ref(null)
+        const selectedRedirect = ref(null)
+        const selectedPrograms = ref(null)
+        const fallbackVisible = ref(false)
+        const libraryVisible = ref(false)
+        const frequencies = ref([])
+        const frequencyMessage = ref('')
+        const showRemover = ref(false)
+        const removablePrograms = ref([])
+        const deletedProgramNames = ref([])
+        const scheduleMode = ref(null)
+        const scheduleInstant = ref(false)
+        const currentStartIndex = ref(0)
+        const programListViewport = ref(null)
+        const programRowHeight = ref(24)
+        const programScrollVersion = ref(0)
+        const fillerOptions = ref([])
+        const resolutions = ref([{ id: '', description: '(Use global setting)' }])
+        const knownChannels = ref([])
+        const loadingChannels = ref(true)
+        const disposed = ref(false)
+        const sizeLimit = ref(MAX_PROGRAMS)
+        const blockCount = ref(1)
+        const randomizeBlockShuffle = ref(false)
+        const replicaCount = ref(2)
+        const randomReplicaCount = ref(2)
+        const paddingMode = ref('allowed')
+        const breakAfter = ref(30)
+        const minBreakSize = ref(30)
+        const maxBreakSize = ref(120)
+        const rerunStart = ref(0)
+        const rerunBlockSize = ref(6)
+        const rerunRepeats = ref(2)
+        const nightStart = ref(20)
+        const nightEnd = ref(6)
+        const atNightChannelNumber = ref(-1)
+        const slideDuration = ref(MINUTE)
+        const screen = reactive({ width: 1920, height: 1080 })
+        const episodeMemory = ref({ saved: false })
+        const toolsPosition = ref('right')
+        const programListHeight = ref(30)
+        const endTime = ref(new Date())
+        const hasFlex = ref(false)
+        const showRotatedNote = ref(false)
+        const timeSlots = ref(null)
+        const randomSlots = ref(null)
+        const timeSlotsApi = ref(null)
+        const randomSlotsApi = ref(null)
+        const redirectTitle = ref('')
+        const libraryLimit = ref(MAX_PROGRAMS)
+        const channelsForSelect = props.channels
+        const maxReplicas = () => channel.programs.length ? Math.floor(sizeLimit.value / channel.programs.length) : 1
+
+        function refreshDuration() {
+            const summary = decoratePrograms(channel)
+            endTime.value = summary.endTime
+            hasFlex.value = summary.hasFlex
+            libraryLimit.value = Math.max(0, sizeLimit.value - channel.programs.length)
+            showRotatedNote.value = false
+        }
+        refreshDuration()
+        watch(() => channel.startTime, refreshDuration)
+
+        function child(name, childProps, handlers) {
+            const Component = props.childComponents && props.childComponents[name]
+            if (!Component) {
+                return slots[`child-${name}`] ? slots[`child-${name}`]({
+                    ...childProps,
+                    ...handlers,
+                    contract: CHANNEL_CHILD_CONTRACT[name],
+                }) : null
+            }
+            const events = {}
+            Object.entries(handlers || {}).forEach(([event, handler]) => {
+                events[`on${event[0].toUpperCase()}${event.slice(1)}`] = handler
+            })
+            return h(Component, { ...childProps, ...events })
+        }
+
+        function finishChildProgram(program) {
+            if (program) {
+                const index = selectedProgram.value
+                if (index != null && channel.programs[index]) channel.programs[index] = clone(program)
+            }
+            selectedProgram.value = null
+            selectedPrograms.value = null
+            refreshDuration()
+        }
+        function finishOffline(result) {
+            if (result && Number.isFinite(Number(result.durationSeconds))) {
+                const target = channel.programs[selectedProgram.value]
+                if (target) {
+                    target.duration = Number(result.durationSeconds) * 1000
+                    target.isOffline = true
+                }
+            }
+            selectedOffline.value = null
+            refreshDuration()
+        }
+        function finishRedirect(program) {
+            if (program) {
+                if (selectedProgram.value == null) channel.programs.push(clone(program))
+                else channel.programs.splice(selectedProgram.value, 1, clone(program))
+            }
+            selectedRedirect.value = null
+            refreshDuration()
+        }
+        function finishAddingOffline(result) {
+            if (result && Number.isFinite(Number(result.durationSeconds))) {
+                channel.programs.push({ isOffline: true, duration: Number(result.durationSeconds) * 1000 })
+            }
+            selectedOffline.value = null
+            refreshDuration()
+        }
+        function setTab(value) {
+            tab.value = value
+        }
+        function openProgram(index) {
+            selectedProgram.value = index
+            const program = channel.programs[index]
+            if (program.isOffline && program.type === 'redirect') {
+                redirectTitle.value = 'Edit Redirect'
+                selectedRedirect.value = clone(program)
+            } else if (program.isOffline) {
+                selectedOffline.value = { durationSeconds: Math.round((program.duration + 500) / 1000) }
+            } else {
+                selectedPrograms.value = clone(program)
+            }
+        }
+        function moveProgram(from, to) {
+            if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || from >= channel.programs.length) return
+            const [program] = channel.programs.splice(from, 1)
+            channel.programs.splice(Math.max(0, Math.min(to, channel.programs.length)), 0, program)
+            refreshDuration()
+        }
+        function removeProgram(index) {
+            channel.programs.splice(index, 1)
+            refreshDuration()
+        }
+        function importPrograms(programs, insertPoint = 'end') {
+            const imported = clone(Array.isArray(programs) ? programs : [])
+            imported.forEach(program => { delete program.commercials })
+            if (insertPoint === 'start') channel.programs.unshift(...imported)
+            else if (insertPoint === 'current') channel.programs.splice(currentStartIndex.value, 0, ...imported)
+            else channel.programs.push(...imported)
+            refreshDuration()
+            libraryVisible.value = false
+        }
+        function updateCurrentStartIndex(viewport = programListViewport.value) {
+            if (!viewport) return
+            const firstRow = viewport.querySelector && viewport.querySelector('[data-program-index]')
+            const measuredHeight = firstRow && firstRow.getBoundingClientRect
+                ? firstRow.getBoundingClientRect().height : 0
+            if (measuredHeight > 0) programRowHeight.value = measuredHeight
+            else if (typeof document !== 'undefined' && typeof getComputedStyle === 'function') {
+                const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
+                if (Number.isFinite(rem)) programRowHeight.value = 1.5 * rem
+            }
+            currentStartIndex.value = findCurrentProgramIndex(viewport)
+            programScrollVersion.value++
+        }
+        function showPlexLibrary() {
+            updateCurrentStartIndex()
+            libraryVisible.value = true
+        }
+        function importFallback(programs) {
+            channel.fallback = clone((programs || []).slice(0, 1))
+            if (channel.fallback[0]) channel.fallback[0].commercials = []
+            fallbackVisible.value = false
+        }
+        function reorderFallback(from, to) {
+            const [item] = channel.fallback.splice(from, 1)
+            channel.fallback.splice(to, 0, item)
+        }
+        function mutatePrograms(action) {
+            const tools = props.commonProgramTools
+            if (!tools) return
+            const current = channel.programs
+            const offline = current.filter(program => program.isOffline && program.type !== 'redirect')
+            const regular = current.filter(program => !program.isOffline || program.type === 'redirect')
+            if (action === 'sort') channel.programs = tools.sortShows(regular)
+            else if (action === 'date') channel.programs = tools.sortByDate(regular)
+            else if (action === 'duplicates') channel.programs = tools.removeDuplicates(current)
+            else if (action === 'flex') channel.programs = regular
+            else if (action === 'specials') channel.programs = tools.removeSpecials(current)
+            else if (action === 'random') channel.programs = tools.shuffle(current.slice())
+            else if (action === 'wipe') channel.programs = []
+            else if (action === 'remove-flex') channel.programs = regular.concat(offline)
+            refreshDuration()
+        }
+        function toggleTools() {
+            showTools.value = !showTools.value
+            if (typeof localStorage !== 'undefined') localStorage.setItem('channel-tools', showTools.value ? 'on' : 'off')
+        }
+        function toggleAdvancedTools() {
+            advancedTools.value = !advancedTools.value
+            if (typeof localStorage !== 'undefined') {
+                localStorage.setItem('channel-programming-advanced-tools', advancedTools.value ? 'show' : 'hide')
+            }
+        }
+        function removeShows(showIds) {
+            const removed = new Set(showIds || [])
+            channel.programs = channel.programs.filter(program => {
+                const data = resolveShowInfo(program, props.getShowData)
+                return !data.hasShow || !removed.has(data.showId)
+            })
+            showRemover.value = false
+            refreshDuration()
+        }
+        function collectShows() {
+            const seen = new Set()
+            removablePrograms.value = channel.programs.map(program => resolveShowInfo(program, props.getShowData))
+                .filter(info => info.hasShow && !seen.has(info.showId) && seen.add(info.showId))
+                .map(info => ({ id: info.showId, displayName: info.showDisplayName }))
+            deletedProgramNames.value = []
+            showRemover.value = true
+        }
+        function addFlex(seconds = 600) {
+            selectedProgram.value = null
+            selectedOffline.value = { durationSeconds: seconds }
+        }
+        function addRedirect() {
+            selectedProgram.value = null
+            redirectTitle.value = 'Add Redirect'
+            selectedRedirect.value = { isOffline: true, type: 'redirect', duration: HOUR }
+        }
+        function savePositions() {
+            const memory = { saved: true }
+            channel.programs.forEach(program => {
+                const data = resolveShowInfo(program, props.getShowData)
+                if (data.hasShow && memory[data.showId] === undefined) memory[data.showId] = data.order
+            })
+            episodeMemory.value = memory
+        }
+        function cyclicShuffle() {
+            if (!props.commonProgramTools) return
+            channel.programs = cyclicShufflePrograms(
+                channel.programs,
+                props.getShowData,
+                items => props.commonProgramTools.shuffle(items)
+            )
+            refreshDuration()
+        }
+        function recoverPositions() {
+            if (!episodeMemory.value.saved) return
+            const groups = new Map()
+            const counts = new Map()
+            channel.programs.forEach(program => {
+                const data = resolveShowInfo(program, props.getShowData)
+                if (!data.hasShow) return
+                const key = `${data.showId}|${data.order}`
+                const index = counts.get(key) || 0
+                counts.set(key, index + 1)
+                if (!groups.has(data.showId)) groups.set(data.showId, [])
+                groups.get(data.showId).push({ index, order: data.order, program })
+            })
+            const next = new Map()
+            groups.forEach((items, showId) => {
+                items.sort((a, b) => a.index - b.index || a.order - b.order)
+                let position = items.findIndex(item => item.order == episodeMemory.value[showId])
+                if (position < 0) position = 0
+                next.set(showId, position)
+            })
+            channel.programs = channel.programs.map(program => {
+                const info = resolveShowInfo(program, props.getShowData)
+                if (!info.hasShow) return program
+                const items = groups.get(info.showId)
+                const position = next.get(info.showId)
+                next.set(info.showId, (position + 1) % items.length)
+                return items[position].program
+            })
+            refreshDuration()
+        }
+        function blockShuffle(blockCount, randomize) {
+            const shows = new Map()
+            const movies = []
+            channel.programs.forEach(program => {
+                const info = resolveShowInfo(program, props.getShowData)
+                if (!info.hasShow) return
+                if (info.showId === 'movie.') movies.push(program)
+                else {
+                    if (!shows.has(info.showId)) shows.set(info.showId, [])
+                    shows.get(info.showId).push(program)
+                }
+            })
+            const keys = Array.from(shows.keys())
+            const result = []
+            while (keys.length) {
+                let index = randomize ? Math.floor(Math.random() * keys.length) : 0
+                const key = keys.splice(index, 1)[0]
+                result.push(...shows.get(key).splice(0, Math.max(1, Number(blockCount) || 1)))
+            }
+            channel.programs = result.concat(movies)
+            refreshDuration()
+        }
+        function equalizeShows(weights = {}) {
+            if (props.commonProgramTools) channel.programs = props.commonProgramTools.removeDuplicates(channel.programs)
+            const groups = new Map()
+            channel.programs.forEach(program => {
+                if (program.isOffline && program.type !== 'redirect') return
+                const info = resolveShowInfo(program, props.getShowData)
+                const id = info.hasShow ? info.showId : 'movie.'
+                if (!groups.has(id)) groups.set(id, { total: 0, programs: [] })
+                const group = groups.get(id)
+                group.total += Number(program.duration || 0)
+                group.programs.push(program)
+            })
+            let maximum = 0
+            groups.forEach((group, id) => {
+                group.total = Math.ceil(group.total / (Number(weights[id]) || 3))
+                maximum = Math.max(maximum, group.total)
+            })
+            const factor = Array.from(groups.values()).every(group => Math.floor(maximum * 2 / group.total) % 2 === 0) ? 1 : 2
+            const result = []
+            groups.forEach(group => {
+                const copies = Math.max(1, Math.floor(maximum * factor / group.total))
+                for (let i = 0; i < copies; i++) result.push(...group.programs.map(clone))
+            })
+            channel.programs = result
+            refreshDuration()
+        }
+        function replicate(count, shouldShuffle = false) {
+            const repetitions = Math.max(1, Math.min(Number(count) || 1, maxReplicas()))
+            const base = channel.programs.map(clone)
+            if (shouldShuffle && props.commonProgramTools) props.commonProgramTools.shuffle(base)
+            channel.programs = Array.from({ length: repetitions }, () => base.map(clone)).flat()
+            if (shouldShuffle && props.commonProgramTools) {
+                const chunk = base.length
+                for (let i = 0; i < repetitions; i++) {
+                    const start = i * chunk
+                    const middle = start + Math.floor(chunk / 2)
+                    props.commonProgramTools.shuffle(channel.programs, start, middle)
+                    props.commonProgramTools.shuffle(channel.programs, middle, start + chunk)
+                }
+            }
+            refreshDuration()
+        }
+        function addBreaks(afterMinutes, minDurationSeconds, maxDurationSeconds) {
+            const programs = channel.programs
+            if (!programs.length) return
+            const after = Number(afterMinutes) * MINUTE + 5000
+            const result = []
+            let elapsed = 0
+            programs.forEach(program => {
+                if (program.isOffline && program.type !== 'redirect') elapsed = 0
+                else {
+                    if (elapsed + program.duration >= after) {
+                        elapsed = 0
+                        const minimum = Number(minDurationSeconds)
+                        const maximum = Number(maxDurationSeconds)
+                        result.push({ isOffline: true, duration: 1000 * (minimum + Math.floor((maximum - minimum) * Math.random())) })
+                    }
+                    elapsed += Number(program.duration || 0)
+                }
+                result.push(program)
+            })
+            channel.programs = result
+            refreshDuration()
+        }
+        function padTimes(minutes, allowFive = false) {
+            const padded = padSchedulePrograms(channel.programs, channel.startTime, minutes, allowFive)
+            channel.programs = padded.programs
+            channel.startTime = padded.startTime
+            refreshDuration()
+        }
+        function doReruns(startHour, blockHours, repeats) {
+            const utcOffset = new Date().getTimezoneOffset() * MINUTE
+            const day = DAY
+            const blockSize = Number(blockHours) * HOUR
+            const repeatCount = Number(repeats)
+            const targetStart = (utcOffset + Number(startHour) * HOUR) % day
+            let blocks = []
+            let block = []
+            let blockDuration = 0
+            let cycleDuration = 0
+            const flush = () => {
+                let rounded = cycleDuration + blockDuration
+                const remainder = rounded % blockSize
+                if (remainder >= 1000) rounded += blockSize - remainder
+                const padding = Math.max(0, rounded - cycleDuration - blockDuration)
+                if (padding >= 1000) {
+                    const last = block[block.length - 1]
+                    if (last && last.isOffline && last.type !== 'redirect') last.duration += padding
+                    else block.push({ isOffline: true, duration: padding })
+                    blockDuration += padding
+                }
+                for (let i = 0; i < repeatCount; i++) blocks.push(...block.map(clone))
+                cycleDuration += repeatCount * blockDuration
+                block = []
+                blockDuration = 0
+            }
+            channel.programs.forEach(program => {
+                if (blockDuration + program.duration - 500 > blockSize) flush()
+                block.push(program)
+                blockDuration += Number(program.duration || 0)
+            })
+            if (blockDuration) flush()
+            const aligned = channel.startTime.getTime() - (channel.startTime.getTime() % day) + targetStart
+            channel.startTime = new Date(aligned)
+            channel.programs = blocks
+            refreshDuration()
+        }
+        function restrictHours(startHour, endHour, redirectChannel) {
+            const day = DAY
+            const offset = new Date().getTimezoneOffset() * MINUTE
+            const start = (day + Number(startHour) * HOUR + offset) % day
+            let end = (day + Number(endHour) * HOUR + offset) % day
+            if (end < start) end += day
+            const allowed = end - start
+            const programs = []
+            let time = channel.startTime.getTime()
+            const position = value => {
+                const hourOffset = value % day
+                return hourOffset < start ? day + hourOffset - start : hourOffset - start
+            }
+            time -= position(time)
+            channel.startTime = new Date(time)
+            channel.programs.forEach(program => {
+                let current = position(time)
+                if (current && current + program.duration > allowed) {
+                    if (allowed - 30000 > current) {
+                        const duration = allowed - current
+                        programs.push({ isOffline: true, duration })
+                        time += duration
+                        current = position(time)
+                    }
+                    const duration = day - current
+                    programs.push({
+                        isOffline: true,
+                        duration,
+                        channel: redirectChannel,
+                        type: redirectChannel === undefined ? undefined : 'redirect',
+                    })
+                    time += duration
+                }
+                programs.push(program)
+                time += Number(program.duration || 0)
+            })
+            const lastPosition = position(time)
+            if (lastPosition) {
+                if (allowed > lastPosition) programs.push({ isOffline: true, duration: allowed - lastPosition })
+                const duration = day - lastPosition
+                programs.push({
+                    isOffline: true,
+                    duration,
+                    channel: redirectChannel,
+                    type: redirectChannel === undefined ? undefined : 'redirect',
+                })
+            }
+            channel.programs = programs
+            refreshDuration()
+        }
+        function slidePrograms(offset) {
+            const duration = channel.duration
+            if (!duration) return
+            let start = channel.startTime.getTime() - Number(offset)
+            while (start > Date.now()) start -= duration
+            channel.startTime = new Date(start)
+            refreshDuration()
+        }
+        function startFrequencyTweak() {
+            const weights = new Map()
+            channel.programs.forEach(program => {
+                const info = resolveShowInfo(program, props.getShowData)
+                if (!info.hasShow) return
+                if (!weights.has(info.showId)) weights.set(info.showId, { duration: 0, displayName: info.showDisplayName })
+                weights.get(info.showId).duration += Number(program.duration || 0)
+            })
+            const maximum = Math.max(0, ...Array.from(weights.values()).map(item => item.duration))
+            frequencies.value = Array.from(weights.entries()).map(([id, item]) => ({
+                name: id,
+                displayName: item.displayName,
+                weight: maximum ? Math.ceil(24 * item.duration / maximum) : 1,
+                specialCategory: !id.startsWith('tv.'),
+            }))
+            frequencyMessage.value = frequencies.value.length <= 1
+                ? 'Add more TV shows to the programming before using this option.' : ''
+        }
+        function applyFrequencies(items) {
+            if (!items) return
+            const weights = {}
+            items.forEach(item => { weights[item.name] = item.weight })
+            if (props.commonProgramTools) {
+                channel.programs = props.commonProgramTools.removeDuplicates(channel.programs)
+                equalizeShows(weights)
+            }
+            frequencies.value = []
+            frequencyMessage.value = 'TV Show weights have been applied.'
+        }
+        function applySchedule(result, mode) {
+            scheduleMode.value = null
+            scheduleInstant.value = false
+            if (!result) {
+                delete channel[mode === 'time' ? 'scheduleBackup' : 'randomScheduleBackup']
+                return
+            }
+            const backupKey = mode === 'time' ? 'scheduleBackup' : 'randomScheduleBackup'
+            channel[backupKey] = clone(result.schedule)
+            const programs = clone(result.programs || [])
+            let startTime = new Date(result.startTime)
+            const duration = programs.reduce((sum, program) => sum + Number(program.duration || 0), 0)
+            if (duration > 0 && !Number.isNaN(startTime.getTime())) {
+                while (startTime > new Date()) startTime = new Date(startTime.getTime() - duration)
+            }
+            channel.programs = programs
+            channel.startTime = startTime
+            refreshDuration()
+        }
+        function openSchedule(mode, instant = false) {
+            scheduleMode.value = mode
+            scheduleInstant.value = instant
+            const api = mode === 'time' ? timeSlotsApi.value : randomSlotsApi.value
+            const programs = props.commonProgramTools
+                ? props.commonProgramTools.removeDuplicates(channel.programs)
+                : channel.programs.map(clone)
+            if (api && typeof api.startDialog === 'function') {
+                api.startDialog(
+                    programs,
+                    sizeLimit.value,
+                    mode === 'time' ? channel.scheduleBackup : channel.randomScheduleBackup,
+                    instant
+                )
+            }
+        }
+
+        function validate() {
+            return validateChannel(channel, channelsForSelect, isNewChannel.value, originalNumber.value)
+        }
+        async function finish(result) {
+            if (result === undefined) {
+                await props.onDone()
+                emit('done', undefined)
+                emit('update:visible', false)
+                return true
+            }
+            const validation = validate()
+            error.value = validation
+            if (validation.any) {
+                tab.value = validation.tab
+                return false
+            }
+            const saved = channelForSave(channel)
+            const json = JSON.stringify(saved)
+            if (json.length > 50 * 1000 * 1000) {
+                error.value = { any: true, tab: 'programming', programs: "Channel is too large, can't save." }
+                tab.value = 'programming'
+                return false
+            }
+            try {
+                saving.value = true
+                await props.onDone(JSON.parse(json))
+                emit('done', JSON.parse(json))
+                emit('update:visible', false)
+                return true
+            } catch (saveError) {
+                error.value = { any: true, tab: 'programming', programs: 'Unable to save channel.' }
+                console.error(saveError)
+                return false
+            } finally {
+                saving.value = false
+            }
+        }
+        function formatDate(date) {
+            const value = date instanceof Date ? date : new Date(date)
+            if (Number.isNaN(value.getTime())) return ''
+            return value.toLocaleString()
+        }
+        function programTitle(program) {
+            if (program.type === 'redirect') return `Redirect to channel ${program.channel}`
+            if (program.isOffline) return 'Flex'
+            const tools = props.commonProgramTools
+            if (tools && tools.getProgramDisplayTitle) return tools.getProgramDisplayTitle(program)
+            return program.title || program.showTitle || 'Program'
+        }
+        function optionList(options, value, onChange, label) {
+            return h('label', { class: 'form-group' }, [
+                h('span', label),
+                h('select', {
+                    class: 'form-control',
+                    value,
+                    onChange: event => onChange(event.target.value),
+                }, options.map(item => h('option', { value: item.id, key: String(item.id) }, item.description || item.name))),
+            ])
+        }
+        function input(label, value, onInput, attrs = {}) {
+            return h('label', { class: 'form-group' }, [
+                h('span', label),
+                h('input', {
+                    class: 'form-control',
+                    ...attrs,
+                    value: value == null ? '' : value,
+                    onInput: event => onInput(event.target.value),
+                }),
+            ])
+        }
+        function check(label, value, onChange) {
+            return h('label', { class: 'form-check' }, [
+                h('input', {
+                    type: 'checkbox',
+                    checked: Boolean(value),
+                    onChange: event => onChange(event.target.checked),
+                }),
+                ` ${label}`,
+            ])
+        }
+        function errorFor(key) {
+            return error.value[key] ? h('small', { class: 'text-danger' }, error.value[key]) : null
+        }
+        function tabButton(name, id) {
+            return h('button', {
+                type: 'button',
+                class: `nav-link ${tab.value === id ? 'active' : ''}`,
+                onClick: () => setTab(id),
+            }, [error.value.tab === id ? '⚠ ' : '', name])
+        }
+        function programRows(programs, fallback = false, offset = 0) {
+            return h('div', { class: `list-group list-group-root ${fallback ? '' : 'programming-programs'}` }, programs.map((program, index) => {
+                const itemIndex = fallback ? index : offset + index
+                const tools = props.commonProgramTools
+                const style = tools && tools.programSquareStyle ? tools.programSquareStyle(program) : {}
+                return h('div', {
+                    key: `${fallback ? 'fallback' : 'program'}-${itemIndex}`,
+                    ...(fallback ? {} : { 'data-program-index': itemIndex }),
+                    class: 'list-group-item flex-container program-row',
+                    draggable: true,
+                    onDragstart: event => { event.dataTransfer.setData('text/plain', String(itemIndex)) },
+                    onDragover: event => event.preventDefault(),
+                    onDrop: event => {
+                        event.preventDefault()
+                        const from = Number(event.dataTransfer.getData('text/plain'))
+                        if (fallback) reorderFallback(from, index)
+                        else moveProgram(from, itemIndex)
+                    },
+                    onClick: () => !fallback && openProgram(itemIndex),
+                }, [
+                    h('span', { class: 'program-start' }, fallback ? `${Math.floor(program.duration / 1000)}s` : formatDate(program.start)),
+                    h('span', { style }),
+                    h('span', { class: 'title' }, `${programTitle(program)}${program.duration ? ` (${Math.round(program.duration / MINUTE)} min)` : ''}`),
+                    h('span', { class: 'flex-pull-right' }),
+                    h('button', {
+                        class: 'btn btn-sm btn-link',
+                        type: 'button',
+                        onClick: event => {
+                            event.stopPropagation()
+                            if (fallback) channel.fallback.splice(index, 1)
+                            else removeProgram(itemIndex)
+                        },
+                    }, '×'),
+                ])
+            }))
+        }
+        function basicTab() {
+            return h('div', { class: 'modal-body' }, [
+                input('Channel Number:', channel.number, value => { channel.number = value }, { type: 'number', id: 'channelNumber' }),
+                errorFor('number'),
+                input('Channel Name:', channel.name, value => { channel.name = value }, { id: 'channelName' }),
+                errorFor('name'),
+                input('Channel Group:', channel.groupTitle, value => { channel.groupTitle = value }),
+                input('Channel Icon URL:', channel.icon, value => { channel.icon = value }, { type: 'url' }),
+                errorFor('icon'),
+                h('input', { type: 'file', accept: 'image/*', onChange: event => uploadImage(event, 'icon') }),
+                channel.icon ? h('img', { src: channel.icon, alt: channel.name, style: { maxHeight: '120px' } }) : h('span', channel.name),
+            ])
+        }
+        function programmingTab() {
+            void programScrollVersion.value
+            const tools = props.commonProgramTools
+            const viewport = programListViewport.value
+            const programWindow = getProgramWindow(
+                viewport ? viewport.scrollTop : 0,
+                viewport && viewport.clientHeight ? viewport.clientHeight : programListHeight.value * 16,
+                channel.programs.length,
+                programRowHeight.value
+            )
+            const buttons = [
+                ['Show Plex Library', showPlexLibrary],
+                ['Block Shuffle', () => blockShuffle(blockCount.value, randomizeBlockShuffle.value)],
+                ['Sort TV Shows', () => mutatePrograms('sort')],
+                ['Sort Release Dates', () => mutatePrograms('date')],
+                ['Remove Duplicates', () => mutatePrograms('duplicates')],
+                ['Remove Flex', () => { channel.programs = channel.programs.filter(p => !p.isOffline || p.type === 'redirect'); refreshDuration() }],
+                ['Remove Specials', () => mutatePrograms('specials')],
+                ['Remove Shows…', collectShows],
+                ['Remove All', () => mutatePrograms('wipe')],
+                ['Balance Shows', () => equalizeShows()],
+                ['Tweak Weights…', startFrequencyTweak],
+                ['Replicate', () => replicate(replicaCount.value)],
+                ['Replicate & Shuffle', () => replicate(randomReplicaCount.value, true)],
+                ['Add Flex…', () => addFlex()],
+                ['Add Redirect…', addRedirect],
+                ['Random Shuffle', () => { if (tools) { channel.programs = tools.shuffle(channel.programs.slice()); refreshDuration() } }],
+                ['Cyclic Shuffle', cyclicShuffle],
+                ['Save Episode Positions', savePositions],
+                ['Recover Episode Positions', recoverPositions],
+                ['Pad Times', () => {
+                    const selected = PAD_TIME_OPTIONS.find(option => option.key === paddingMode.value)
+                    if (selected && selected.id !== -1) padTimes(selected.id, selected.allow5)
+                }],
+                ['Add Breaks', () => addBreaks(breakAfter.value, minBreakSize.value, maxBreakSize.value)],
+                ['Reruns', () => doReruns(rerunStart.value, rerunBlockSize.value, rerunRepeats.value)],
+                ['Restrict Hours', () => restrictHours(nightStart.value, nightEnd.value)],
+                ['Channel at Night', () => {
+                    if (atNightChannelNumber.value >= 0) restrictHours(nightEnd.value, nightStart.value, atNightChannelNumber.value)
+                }],
+                ['Rewind', () => slidePrograms(-slideDuration.value)],
+                ['Forward', () => slidePrograms(slideDuration.value)],
+                ['Time Slots…', () => openSchedule('time')],
+                ['Random Slots…', () => openSchedule('random')],
+                ['Re-evaluate Time Slots', () => openSchedule('time', true)],
+                ['Re-evaluate Random Slots', () => openSchedule('random', true)],
+            ]
+            const advancedButtonTitles = new Set([
+                'Block Shuffle', 'Balance Shows', 'Tweak Weights…', 'Replicate', 'Replicate & Shuffle',
+                'Pad Times', 'Add Breaks', 'Reruns', 'Restrict Hours', 'Channel at Night',
+            ])
+            const visibleButtons = buttons.filter(([title]) => advancedTools.value || !advancedButtonTitles.has(title))
+            return h('div', { class: 'modal-body', key: 'programming' }, [
+                h('div', { class: 'form-row' }, [
+                    input('Programming Start:', dateInputValue(channel.startTime), value => {
+                        channel.startTime = parseDateInput(value)
+                        refreshDuration()
+                    }, { type: 'datetime-local' }),
+                    h('label', { class: 'form-group' }, ['Programming End:', h('input', {
+                        class: 'form-control', type: 'datetime-local', disabled: true, value: dateInputValue(endTime.value),
+                    })]),
+                    errorFor('startTime'),
+                ]),
+                h('div', { class: 'flex-container' }, [
+                    h('b', `Total: ${channel.programs.length}`),
+                    hasFlex.value ? h('span', `Flex Lists: ${channel.fillerCollections.length}; Fallback: ${channel.offlineMode}`) : null,
+                    h('span', { class: 'flex-pull-right' }),
+                    h('button', { type: 'button', class: 'btn btn-secondary', onClick: toggleTools }, 'Tools'),
+                    showTools.value ? check('Show tool help', showHelp.value, value => { showHelp.value = value }) : null,
+                    showTools.value ? h('button', {
+                        type: 'button',
+                        class: 'btn btn-outline-info',
+                        onClick: () => {
+                            toolsPosition.value = toolsPosition.value === 'left' ? 'right' : 'left'
+                            if (typeof localStorage !== 'undefined') localStorage.setItem('channel-tools-position', toolsPosition.value)
+                        },
+                    }, `Tools: ${toolsPosition.value}`) : null,
+                    h('button', { type: 'button', class: 'btn btn-primary', onClick: showPlexLibrary }, '+'),
+                ]),
+                showRotatedNote.value ? h('small', { class: 'text-info' }, 'The channel schedule is rotated to its current program start.') : null,
+                errorFor('programs'),
+                h('div', {
+                    class: 'programming-panes',
+                    ref: element => { programListViewport.value = element },
+                    onScroll: event => updateCurrentStartIndex(event.currentTarget),
+                    style: { maxHeight: `${programListHeight.value}rem`, overflow: 'auto' },
+                }, [
+                    h('div', { style: { height: `${programWindow.offsetTop}px` }, 'aria-hidden': 'true' }),
+                    programRows(channel.programs.slice(programWindow.start, programWindow.end), false, programWindow.start),
+                    h('div', { style: { height: `${programWindow.offsetBottom}px` }, 'aria-hidden': 'true' }),
+                ]),
+                showTools.value ? h('div', { class: `row tools-pane ${toolsPosition.value === 'left' ? 'reverse' : ''}` }, [
+                    advancedTools.value ? h('div', { class: 'col-12' }, [
+                        input('Episodes per show block:', blockCount.value, value => { blockCount.value = Number(value) }, { type: 'number', min: 1, max: 10 }),
+                        check('Randomize block order', randomizeBlockShuffle.value, value => { randomizeBlockShuffle.value = value }),
+                        input('Replicas:', replicaCount.value, value => { replicaCount.value = Number(value) }, { type: 'number', min: 2, max: maxReplicas() }),
+                        input('Shuffled replicas:', randomReplicaCount.value, value => { randomReplicaCount.value = Number(value) }, { type: 'number', min: 2, max: maxReplicas() }),
+                        optionList(PAD_TIME_OPTIONS.map(option => ({ id: option.key, description: option.description })),
+                            paddingMode.value, value => { paddingMode.value = value }, 'Padding interval:'),
+                        input('Break after (minutes):', breakAfter.value, value => { breakAfter.value = Number(value) }, { type: 'number', min: 1 }),
+                        input('Minimum break (seconds):', minBreakSize.value, value => { minBreakSize.value = Number(value) }, { type: 'number', min: 1 }),
+                        input('Maximum break (seconds):', maxBreakSize.value, value => { maxBreakSize.value = Number(value) }, { type: 'number', min: 1 }),
+                        input('Rerun start hour:', rerunStart.value, value => { rerunStart.value = Number(value) }, { type: 'number', min: 0, max: 23 }),
+                        input('Rerun block size (hours):', rerunBlockSize.value, value => { rerunBlockSize.value = Number(value) }, { type: 'number', min: 4, max: 12 }),
+                        input('Rerun repeats:', rerunRepeats.value, value => { rerunRepeats.value = Number(value) }, { type: 'number', min: 2 }),
+                        input('Restrict start hour:', nightStart.value, value => { nightStart.value = Number(value) }, { type: 'number', min: 0, max: 23 }),
+                        input('Restrict end hour:', nightEnd.value, value => { nightEnd.value = Number(value) }, { type: 'number', min: 0, max: 23 }),
+                        optionList([{ id: -1, description: 'No redirect' }, ...knownChannels.value],
+                            atNightChannelNumber.value, value => { atNightChannelNumber.value = Number(value) }, 'Night redirect target:'),
+                        optionList([
+                            { id: MINUTE, description: '1 minute' }, { id: 10 * MINUTE, description: '10 minutes' },
+                            { id: 30 * MINUTE, description: '30 minutes' }, { id: HOUR, description: '1 hour' },
+                            { id: 12 * HOUR, description: '12 hours' }, { id: DAY, description: '1 day' },
+                        ], slideDuration.value, value => { slideDuration.value = Number(value) }, 'Slide amount:'),
+                    ]) : null,
+                    ...visibleButtons.map(([title, action]) =>
+                        h('button', {
+                            class: 'btn btn-sm btn-warning m-1',
+                            type: 'button',
+                            disabled: title === 'Pad Times' &&
+                                PAD_TIME_OPTIONS.find(option => option.key === paddingMode.value).id === -1,
+                            onClick: action,
+                        }, title)),
+                ]) : null,
+                h('div', [
+                    h('button', { type: 'button', onClick: () => {
+                        programListHeight.value = Math.min(64, programListHeight.value + 1)
+                        if (typeof localStorage !== 'undefined') localStorage.setItem('channel-programming-list-height', String(programListHeight.value))
+                    } }, 'Taller'),
+                    h('button', { type: 'button', onClick: () => {
+                        programListHeight.value = Math.max(2, programListHeight.value - 1)
+                        if (typeof localStorage !== 'undefined') localStorage.setItem('channel-programming-list-height', String(programListHeight.value))
+                    } }, 'Shorter'),
+                    h('button', { type: 'button', disabled: !showTools.value, onClick: toggleAdvancedTools },
+                        advancedTools.value ? 'Less Tools' : 'More Tools'),
+                ]),
+                slots.programmingTools ? slots.programmingTools({ channel, refreshDuration, mutatePrograms }) : null,
+            ])
+        }
+        function flexTab() {
+            const current = channel.fillerRepeatCooldown / MINUTE
+            return h('div', { class: 'modal-body' }, [
+                h('div', { class: 'text-info' }, hasFlex.value ? '' : 'Use programming tools to add Flex time slots.'),
+                optionList([{ id: 'pic', description: 'Picture' }, { id: 'clip', description: 'Clip from Library' }],
+                    channel.offlineMode, value => { channel.offlineMode = value }, 'Fallback Mode:'),
+                channel.offlineMode === 'pic' ? h('div', [
+                    input('Fallback Picture:', channel.offlinePicture, value => { channel.offlinePicture = value }, { type: 'url' }),
+                    input('Sound Track:', channel.offlineSoundtrack, value => { channel.offlineSoundtrack = value }, { type: 'url' }),
+                ]) : h('div', [
+                    programRows(channel.fallback, true),
+                    h('button', { type: 'button', class: 'btn btn-warning', onClick: () => { fallbackVisible.value = true } }, 'Pick fallback'),
+                    errorFor('fallback'),
+                ]),
+                input('Minimum time before replaying a filler (Minutes):', current,
+                    value => { channel.fillerRepeatCooldownMinutes = Number(value); channel.fillerRepeatCooldown = Number(value) * MINUTE },
+                    { type: 'number', min: 0, max: 10080 }),
+                check('Disable channel watermark when playing filler', channel.disableFillerOverlay,
+                    value => { channel.disableFillerOverlay = value }),
+                h('h5', 'Filler Lists'),
+                channel.fillerCollections.map((filler, index) => h('div', { class: 'form-row', key: index }, [
+                    optionList([...fillerOptions.value, { id: 'none', name: 'Add a filler list...' }],
+                        filler.id, value => { filler.id = value; refreshFillerOptions() }, 'List'),
+                    input('Cooldown (minutes):', filler.cooldownMinutes == null ? (filler.cooldown || 0) / MINUTE : filler.cooldownMinutes,
+                        value => { filler.cooldownMinutes = Number(value); filler.cooldown = Number(value) * MINUTE },
+                        { type: 'number', min: 0, max: 10080 }),
+                    input('Weight:', filler.weight, value => { filler.weight = Number(value); updateFillerPercentages() },
+                        { type: 'range', min: 1, max: 600 }),
+                    h('span', filler.percentage || ''),
+                    h('button', { type: 'button', onClick: () => { channel.fillerCollections.splice(index, 1); refreshFillerOptions() } }, '−'),
+                ])),
+            ])
+        }
+        function epgTab() {
+            return h('div', { class: 'modal-body' }, [
+                check('Stealth Mode', channel.stealth, value => { channel.stealth = value }),
+                input('Placeholder program title:', channel.guideFlexPlaceholder, value => { channel.guideFlexPlaceholder = value }),
+                input('Minimum program duration to appear in the TV guide (seconds):',
+                    channel.guideMinimumDurationSeconds, value => { channel.guideMinimumDurationSeconds = Number(value) },
+                    { type: 'number', min: 0, max: 36288000 }),
+            ])
+        }
+        function ffmpegTab() {
+            const watermark = channel.watermark
+            return h('div', { class: 'modal-body' }, [
+                h('small', { class: 'text-info' }, 'These features require ffmpeg transcoding to be enabled in FFmpeg settings'),
+                h('h6', 'Channel Watermark'),
+                check('Enable Watermark', watermark.enabled, value => { watermark.enabled = value }),
+                watermark.enabled ? h('div', [
+                    input('Watermark Picture URL:', watermark.url, value => { watermark.url = value }, { type: 'url' }),
+                    h('input', { type: 'file', accept: 'image/*', onChange: event => uploadImage(event, 'watermark.url') }),
+                    optionList([
+                        { id: 'top-left', description: 'Top Left' }, { id: 'top-right', description: 'Top Right' },
+                        { id: 'bottom-left', description: 'Bottom Left' }, { id: 'bottom-right', description: 'Bottom Right' },
+                    ], watermark.position, value => { watermark.position = value }, 'Position:'),
+                    input('Width %:', watermark.width, value => { watermark.width = Number(value) }, { type: 'number', min: 0, max: 100, disabled: watermark.fixedSize }),
+                    input('Horizontal Margin %:', watermark.horizontalMargin, value => { watermark.horizontalMargin = Number(value) }, { type: 'number', min: 0, max: 100 }),
+                    input('Vertical Margin %:', watermark.verticalMargin, value => { watermark.verticalMargin = Number(value) }, { type: 'number', min: 0, max: 100 }),
+                    check('Disable Image Scaling', watermark.fixedSize, value => { watermark.fixedSize = value }),
+                    check('Animated Image', watermark.animated, value => { watermark.animated = value }),
+                    input('Overlay Duration (seconds) (0 = permanent):', watermark.duration, value => { watermark.duration = Number(value) }, { type: 'number', min: 0 }),
+                    watermark.url || channel.icon ? h('img', {
+                        src: watermark.url || channel.icon,
+                        alt: 'Watermark preview',
+                        style: watermark.fixedSize ? {} : { width: `${watermark.width}%` },
+                    }) : null,
+                    errorFor('watermark'),
+                ]) : null,
+                h('hr'),
+                h('h6', 'Transcoding settings'),
+                optionList(resolutions.value, channel.transcoding.targetResolution,
+                    value => { channel.transcoding.targetResolution = value }, 'Channel Resolution:'),
+                input('Video Bitrate (K):', channel.transcoding.videoBitrate,
+                    value => { channel.transcoding.videoBitrate = value === '' ? undefined : Number(value) },
+                    { type: 'number', min: 0 }),
+                input('Video Buffer Size (K):', channel.transcoding.videoBufSize,
+                    value => { channel.transcoding.videoBufSize = value === '' ? undefined : Number(value) },
+                    { type: 'number', min: 0 }),
+            ])
+        }
+        function onDemandTab() {
+            const moduloOptions = [
+                { id: 1, description: 'Instant' }, { id: 300000, description: '5 minutes' },
+                { id: 600000, description: '10 minutes' }, { id: 900000, description: '15 minutes' },
+                { id: 1800000, description: '30 minutes' }, { id: 6000000, description: '1 hour' },
+            ]
+            return h('div', { class: 'modal-body' }, [
+                check('On-Demand', channel.onDemand.isOnDemand, value => { channel.onDemand.isOnDemand = value }),
+                channel.onDemand.isOnDemand ? optionList(moduloOptions, channel.onDemand.modulo,
+                    value => { channel.onDemand.modulo = Number(value) }, 'Segment Length:') : null,
+            ])
+        }
+        function updateFillerPercentages() {
+            const total = channel.fillerCollections.filter(item => item.id !== 'none')
+                .reduce((sum, item) => sum + Number(item.weight || 0), 0)
+            channel.fillerCollections.forEach(item => {
+                if (item.id !== 'none') item.percentage = total ? `${(item.weight * 100 / total).toFixed(2)}%` : '0.00%'
+            })
+        }
+        async function refreshFillerOptions() {
+            if (disposed.value || !props.dizquetv.getAllFillersInfo) return
+            try {
+                const result = await props.dizquetv.getAllFillersInfo()
+                if (disposed.value) return
+                fillerOptions.value = result.map(item => ({ id: item.id, name: item.name }))
+                const used = new Set()
+                channel.fillerCollections.forEach(item => {
+                    item.options = fillerOptions.value.filter(option => !used.has(option.id) || option.id === item.id)
+                    if (item.id !== 'none') used.add(item.id)
+                    if (item.cooldownMinutes === undefined) item.cooldownMinutes = Number(item.cooldown || 0) / MINUTE
+                })
+                if (channel.fillerCollections.length === 0 ||
+                    channel.fillerCollections[channel.fillerCollections.length - 1].id !== 'none') {
+                    channel.fillerCollections.push({ id: 'none', weight: 300, cooldown: 0, cooldownMinutes: 0 })
+                }
+                updateFillerPercentages()
+            } catch (refreshError) {
+                console.error('Unable to get filler info', refreshError)
+            }
+        }
+        async function loadAuxiliaryData() {
+            const tasks = []
+            if (props.dizquetv.getChannelNumbers && props.dizquetv.getChannelDescription) {
+                tasks.push((async () => {
+                    const numbers = await props.dizquetv.getChannelNumbers()
+                    const descriptions = await Promise.all(numbers.map(number => props.dizquetv.getChannelDescription(number)))
+                    if (!disposed.value) {
+                        knownChannels.value = descriptions
+                            .filter(item => item.number !== channel.number)
+                            .map(item => ({ id: item.number, description: `${item.number} - ${item.name}` }))
+                            .sort((a, b) => a.id - b.id)
+                        loadingChannels.value = false
+                    }
+                })())
+            } else loadingChannels.value = false
+            if (props.resolutionOptions && typeof props.resolutionOptions.get === 'function') {
+                tasks.push(props.resolutionOptions.get().then(result => {
+                    if (!disposed.value) resolutions.value = [{ id: '', description: '(Use global setting)' }, ...result]
+                }))
+            } else if (Array.isArray(props.resolutionOptions)) {
+                resolutions.value = [{ id: '', description: '(Use global setting)' }, ...props.resolutionOptions]
+            }
+            if (props.dizquetv.getFfmpegSettings) {
+                tasks.push(props.dizquetv.getFfmpegSettings().then(settings => {
+                    if (!disposed.value && settings.targetResolution) {
+                        const match = String(settings.targetResolution).match(/(\d+)[x×](\d+)/)
+                        if (match) {
+                            screen.width = Number(match[1])
+                            screen.height = Number(match[2])
+                        }
+                        resolutions.value[0] = {
+                            id: '',
+                            description: `Use global setting (${settings.targetResolution})`,
+                        }
+                    }
+                }))
+            }
+            tasks.push(refreshFillerOptions())
+            await Promise.all(tasks.map(task => Promise.resolve(task).catch(error => {
+                console.error('Could not load channel editor options', error)
+            })))
+        }
+        async function uploadImage(event, key) {
+            const file = event.target.files && event.target.files[0]
+            if (!file || !props.dizquetv.uploadImage) return
+            const formData = new FormData()
+            formData.append('image', file)
+            try {
+                const response = await props.dizquetv.uploadImage(formData)
+                if (key === 'icon') channel.icon = response.data.fileUrl
+                else channel.watermark.url = response.data.fileUrl
+            } catch (uploadError) {
+                error.value = { any: true, tab: key === 'icon' ? 'basic' : 'ffmpeg', [key === 'icon' ? 'icon' : 'watermark']: 'Unable to upload image.' }
+            }
+        }
+        function childComponents() {
+            return [
+                child('programConfig', {
+                    visible: selectedPrograms.value !== null,
+                    program: selectedPrograms.value,
+                }, { done: finishChildProgram }),
+                child('flexConfig', {
+                    visible: selectedOffline.value !== null,
+                    offlineTitle: selectedProgram.value != null ? 'Modify Flex Time' : 'Add Flex Time',
+                    program: selectedOffline.value,
+                }, { done: selectedProgram.value != null ? finishOffline : finishAddingOffline }),
+                child('frequencyTweak', {
+                    visible: frequencies.value.length > 0,
+                    programs: frequencies.value,
+                    message: frequencyMessage.value,
+                    modified: false,
+                }, { done: applyFrequencies }),
+                child('removeShows', {
+                    visible: showRemover.value,
+                    programInfos: showRemover.value ? removablePrograms.value : null,
+                    deleted: deletedProgramNames.value,
+                }, { done: removeShows }),
+                child('plexLibrary', {
+                    limit: libraryLimit.value, height: 300, visible: libraryVisible.value, positionChoice: true,
+                }, { finish: importPrograms }),
+                child('plexLibrary', {
+                    limit: 1, height: 300, visible: fallbackVisible.value, positionChoice: false,
+                }, { finish: importFallback }),
+                child('channelRedirect', {
+                    visible: Boolean(selectedRedirect.value),
+                    formTitle: redirectTitle.value,
+                    program: selectedRedirect.value,
+                }, { done: finishRedirect }),
+                child('timeSlotsScheduleEditor', {
+                    dizquetv: props.dizquetv,
+                    getShowData: props.getShowData,
+                    linker: api => { timeSlotsApi.value = api },
+                }, { done: result => applySchedule(result, 'time') }),
+                child('randomSlotsScheduleEditor', {
+                    dizquetv: props.dizquetv,
+                    getShowData: props.getShowData,
+                    linker: api => { randomSlotsApi.value = api },
+                }, { done: result => applySchedule(result, 'random') }),
+            ]
+        }
+        function modal() {
+            const body = tab.value === 'basic' ? basicTab()
+                : tab.value === 'programming' ? programmingTab()
+                    : tab.value === 'flex' ? flexTab()
+                        : tab.value === 'epg' ? epgTab()
+                            : tab.value === 'ffmpeg' ? ffmpegTab() : onDemandTab()
+            return h('div', { class: 'modal', style: { display: props.visible ? 'block' : 'none', backgroundColor: 'rgba(0,0,0,.5)' } }, [
+                h('div', { class: `modal-dialog modal-xl ${showTools.value ? 'channel-editor-modal-big' : ''}` }, [
+                    h('div', { class: 'modal-content' }, [
+                        h('div', { class: 'modal-header' }, [
+                            h('ul', { class: 'nav nav-tabs' }, [
+                                tabButton('Properties', 'basic'), tabButton('Programming', 'programming'),
+                                tabButton('Flex', 'flex'), tabButton('EPG', 'epg'),
+                                tabButton('FFmpeg', 'ffmpeg'), tabButton('On-demand', 'ondemand'),
+                            ]),
+                            h('h5', { class: 'modal-title' }, isNewChannel.value
+                                ? 'Create Channel'
+                                : `${channel.number == null ? '?' : channel.number} - ${channel.name || 'Unnamed'}`),
+                        ]),
+                        body,
+                        h('div', { class: 'modal-footer' }, [
+                            error.value.any ? h('span', { class: 'text-danger' }, 'There were errors. Please review the form.') : null,
+                            !channel.programs.length && tab.value !== 'programming'
+                                ? h('span', { class: 'text-info' }, 'Use the Programming tab to add programs.') : null,
+                            h('button', { class: 'btn btn-sm btn-link', type: 'button', onClick: () => finish() }, 'Cancel'),
+                            h('button', {
+                                class: 'btn btn-sm btn-primary',
+                                type: 'button',
+                                disabled: saving.value || !channel.programs.length,
+                                onClick: () => finish(channel),
+                            }, isNewChannel.value ? 'Add Channel' : 'Update Channel'),
+                        ]),
+                    ]),
+                ]),
+                ...childComponents(),
+            ])
+        }
+
+        onMounted(() => {
+            showTools.value = typeof localStorage !== 'undefined' && localStorage.getItem('channel-tools') === 'on'
+            advancedTools.value = typeof localStorage !== 'undefined' &&
+                localStorage.getItem('channel-programming-advanced-tools') === 'show'
+            toolsPosition.value = typeof localStorage !== 'undefined' &&
+                localStorage.getItem('channel-tools-position') === 'left' ? 'left' : 'right'
+            const height = typeof localStorage !== 'undefined'
+                ? Number.parseFloat(localStorage.getItem('channel-programming-list-height')) : NaN
+            programListHeight.value = Number.isFinite(height) ? Math.min(64, Math.max(1, height)) : 30
+            loadAuxiliaryData()
+            setTimeout(() => { if (!disposed.value) showRotatedNote.value = true }, 1)
+        })
+        onBeforeUnmount(() => { disposed.value = true })
+
+        return () => modal()
+    },
+}
+
+module.exports.clone = clone
+module.exports.defaultWatermark = defaultWatermark
+module.exports.makeDefaultChannel = makeDefaultChannel
+module.exports.normalizeChannel = normalizeChannel
+module.exports.decoratePrograms = decoratePrograms
+module.exports.channelForSave = channelForSave
+module.exports.validateChannel = validateChannel
+module.exports.validURL = validURL
+module.exports.dateInputValue = dateInputValue
+module.exports.PAD_TIME_OPTIONS = PAD_TIME_OPTIONS
+module.exports.padSchedulePrograms = padSchedulePrograms
+module.exports.cyclicShufflePrograms = cyclicShufflePrograms
+module.exports.findCurrentProgramIndex = findCurrentProgramIndex
+module.exports.getProgramWindow = getProgramWindow
+module.exports.CHANNEL_CONFIG_DEPENDENCIES = CHANNEL_CONFIG_DEPENDENCIES
