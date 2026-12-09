@@ -54,17 +54,22 @@ class Plex {
     }
 
     async doRequest(req) {
-        const response = await axios.request({
-            method: req.method,
-            url: req.url,
-            headers: req.headers,
-            params: req.qs,
-            data: typeof req.form === 'undefined' ? undefined : new URLSearchParams(req.form),
-            responseType: 'text',
-            timeout: 30000,
-            maxRedirects: 0,
-            validateStatus: () => true
-        });
+        let response;
+        try {
+            response = await axios.request({
+                method: req.method,
+                url: req.url,
+                headers: req.headers,
+                params: req.qs,
+                data: typeof req.form === 'undefined' ? undefined : new URLSearchParams(req.form),
+                responseType: 'text',
+                timeout: 30000,
+                maxRedirects: 0,
+                validateStatus: () => true
+            });
+        } catch (error) {
+            throw Error('Plex request failed');
+        }
         if ((response.status < 200) || (response.status >= 300)) {
             throw Error(`Request returned status code ${response.status}`);
         }

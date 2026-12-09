@@ -5,11 +5,13 @@ const express = require('express');
 const os = require('os');
 const path = require('path');
 const diskdb = require('diskdb');
+const axios = require('axios');
 
 const safeUploadName = require('../src/services/safe-upload-name');
 const api = require('../src/api');
 const FFMPEGInfo = require('../src/ffmpeg-info');
 const Plex = require('../src/plex');
+const PlexTranscoder = require('../src/plexTranscoder');
 const CacheImageService = require('../src/services/cache-image-service');
 const configureServerI18n = require('../src/services/configure-server-i18n');
 const uploadedImageStatic = require('../src/services/uploaded-image-static');
@@ -87,7 +89,7 @@ async function run() {
         layer.route && layer.route.path === '/api/upload/image'
     ));
     const uploadRateLimit = uploadLayer.route.stack[0].handle;
-    const uploadHandler = uploadLayer.route.stack[1].handle;
+    const uploadHandler = uploadLayer.route.stack[2].handle;
     process.env.DATABASE = uploadRoot;
 
     async function uploadNamedFile(name) {
@@ -123,6 +125,8 @@ async function run() {
     }
 
     try {
+        assert.strictEqual(uploadLayer.route.stack.length, 3,
+            'the upload rate limiter and bounded multipart parser must precede the save handler');
         const rejectedUpload = await uploadNamedFile('../outside.png');
         assert.strictEqual(rejectedUpload.statusCode, 400);
         assert.strictEqual(fs.existsSync(path.join(uploadRoot, 'outside.png')), false);
@@ -133,6 +137,93 @@ async function run() {
             fs.readFileSync(path.join(uploadRoot, 'images', 'uploads', 'channel-logo.png'), 'utf8'),
             'x'
         );
+
+        const multipartApp = express();
+        multipartApp.use(api.router({}, {}, {}, {}, {}, {}, {}, {}, {}));
+        const multipartServer = await new Promise(resolve => {
+            const listener = multipartApp.listen(0, '127.0.0.1', () => resolve(listener));
+        });
+        async function sendMultipart(parts) {
+            const boundary = `synthetic-${uuidv4()}`;
+            const bodyParts = [];
+            for (const part of parts) {
+                const disposition = part.filename
+                    ? `form-data; name="${part.name}"; filename="${part.filename}"`
+                    : `form-data; name="${part.name}"`;
+                bodyParts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: ${disposition}\r\n`));
+                if (part.filename) {
+                    bodyParts.push(Buffer.from(`Content-Type: ${part.contentType || 'image/png'}\r\n`));
+                }
+                bodyParts.push(Buffer.from('\r\n'), part.data || Buffer.alloc(0), Buffer.from('\r\n'));
+            }
+            bodyParts.push(Buffer.from(`--${boundary}--\r\n`));
+            const body = Buffer.concat(bodyParts);
+            return await new Promise((resolve, reject) => {
+                const request = http.request({
+                    host: '127.0.0.1',
+                    port: multipartServer.address().port,
+                    path: '/api/upload/image',
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+                        'Content-Length': body.length,
+                    },
+                    timeout: 15000,
+                }, response => {
+                    let text = '';
+                    response.setEncoding('utf8');
+                    response.on('data', chunk => { text += chunk; });
+                    response.on('end', () => resolve({status: response.statusCode, body: text}));
+                });
+                request.on('timeout', () => request.destroy(new Error('multipart upload timed out')));
+                request.on('error', reject);
+                request.end(body);
+            });
+        }
+        try {
+            const saved = await sendMultipart([{
+                name: 'image', filename: 'multipart-logo.png', data: Buffer.from('synthetic image')
+            }]);
+            assert.strictEqual(saved.status, 200);
+            assert.strictEqual(
+                fs.readFileSync(path.join(uploadRoot, 'images', 'uploads', 'multipart-logo.png'), 'utf8'),
+                'synthetic image'
+            );
+
+            const duplicates = await sendMultipart([
+                {name: 'image', filename: 'duplicate-one.png', data: Buffer.from('one')},
+                {name: 'image', filename: 'duplicate-two.png', data: Buffer.from('two')},
+            ]);
+            assert.strictEqual(duplicates.status, 413);
+            const extraField = await sendMultipart([
+                {name: 'image', filename: 'field-logo.png', data: Buffer.from('image')},
+                {name: 'comment', data: Buffer.from('extra')},
+            ]);
+            assert.strictEqual(extraField.status, 413);
+
+            const tooLarge = await sendMultipart([{
+                name: 'image',
+                filename: 'oversized.png',
+                data: Buffer.alloc(25 * 1024 * 1024 + 1, 120),
+            }]);
+            assert.strictEqual(tooLarge.status, 413);
+            assert.strictEqual(fs.existsSync(path.join(uploadRoot, 'images', 'uploads', 'duplicate-one.png')), false);
+            assert.strictEqual(fs.existsSync(path.join(uploadRoot, 'images', 'uploads', 'field-logo.png')), false);
+            assert.strictEqual(fs.existsSync(path.join(uploadRoot, 'images', 'uploads', 'oversized.png')), false);
+            for (let attempt = 0; attempt < 100; attempt++) {
+                const temporary = fs.readdirSync(path.join(uploadRoot, 'images', 'uploads'))
+                    .filter(name => name.startsWith('.upload-'));
+                if (temporary.length === 0) break;
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            assert.deepStrictEqual(
+                fs.readdirSync(path.join(uploadRoot, 'images', 'uploads')).filter(name => name.startsWith('.upload-')),
+                [],
+                'rejected multipart requests must not leave partial uploads'
+            );
+        } finally {
+            await new Promise(resolve => multipartServer.close(resolve));
+        }
 
         const uploadDirectory = path.join(uploadRoot, 'images', 'uploads');
         fs.writeFileSync(path.join(uploadDirectory, 'active.html'), '<script>throw 1</script>');
@@ -339,6 +430,7 @@ async function run() {
     }
 
     const seen = [];
+    let interruptedImageRequests = 0;
     const server = http.createServer((req, res) => {
         seen.push({
             url: req.url,
@@ -348,6 +440,17 @@ async function run() {
         if (req.url.startsWith('/image')) {
             res.writeHead(200, {'content-type': 'image/png'});
             res.end('synthetic image');
+            return;
+        }
+        if (req.url.startsWith('/interrupted-image')) {
+            interruptedImageRequests++;
+            res.writeHead(200, {'content-type': 'image/png'});
+            if (interruptedImageRequests === 1) {
+                res.write('partial image');
+                setImmediate(() => res.destroy());
+            } else {
+                res.end('recovered image');
+            }
             return;
         }
         if (req.url.startsWith('/refresh')) {
@@ -411,6 +514,62 @@ async function run() {
         );
         assert.strictEqual(updates.length, 1);
         assert.strictEqual(seen[3].token, undefined);
+
+        const interruptedFile = {url: 'synthetic-interrupted-image', _id: 'synthetic-interrupted-id'};
+        await assert.rejects(cacheImage.requestImageAndStore(`${baseUrl}/interrupted-image`, interruptedFile));
+        const interruptedPath = path.join(cacheRoot, 'images', interruptedFile.url);
+        assert.strictEqual(fs.existsSync(interruptedPath), false, 'failed downloads must not publish partial cache files');
+        assert.deepStrictEqual(
+            fs.readdirSync(path.join(cacheRoot, 'images')).filter(name => name.includes(interruptedFile.url)),
+            [],
+            'failed downloads must remove their unique temporary files'
+        );
+        assert.strictEqual(await cacheImage.requestImageAndStore(`${baseUrl}/interrupted-image`, interruptedFile), 'image/png');
+        assert.strictEqual(fs.readFileSync(interruptedPath, 'utf8'), 'recovered image');
+        assert.strictEqual(updates.length, 2, 'cache metadata is updated only after a successful retry');
+
+        const originalAxiosRequest = axios.request;
+        const originalConsoleError = console.error;
+        const plexErrors = [];
+        axios.request = async () => {
+            const error = new Error('synthetic transport failure');
+            error.config = {headers: {'X-Plex-Token': 'synthetic-plex-secret'}};
+            throw error;
+        };
+        console.error = (...args) => plexErrors.push(args);
+        try {
+            const failingPlex = new Plex({uri: baseUrl, accessToken: 'synthetic-plex-secret'});
+            assert.strictEqual(await failingPlex.checkServerStatus(), -1);
+            assert.ok(!JSON.stringify(plexErrors).includes('synthetic-plex-secret'),
+                'Plex status logs must not include request credentials');
+            await assert.rejects(failingPlex.Get('/'), /Plex request failed/);
+        } finally {
+            axios.request = originalAxiosRequest;
+            console.error = originalConsoleError;
+        }
+
+        const originalAxiosPost = axios.post;
+        const transcoderLogs = [];
+        axios.post = () => Promise.reject(Object.assign(new Error('synthetic request rejected'), {
+            config: {headers: {'X-Plex-Token': 'synthetic-playback-secret'}}
+        }));
+        try {
+            const transcoder = new PlexTranscoder(
+                'synthetic-client',
+                {uri: baseUrl, accessToken: 'synthetic-playback-secret'},
+                {updatePlayStatus: true, debugLogging: true},
+                {number: 12},
+                {key: '/library/metadata/1', start: 1000, duration: 60000}
+            );
+            transcoder.log = message => transcoderLogs.push(String(message));
+            transcoder.getStatusUrl = () => `http://synthetic.invalid?X-Plex-Token=synthetic-playback-secret`;
+            assert.strictEqual(await transcoder.updatePlex(), false);
+            assert.strictEqual(transcoder.currTimeMs, 31000);
+            assert.ok(!transcoderLogs.join('\n').includes('synthetic-playback-secret'),
+                'failed playback reporting must not log the credential-bearing status URL');
+        } finally {
+            axios.post = originalAxiosPost;
+        }
     } finally {
         await new Promise((resolve) => server.close(resolve));
         if (fs.rmSync) {

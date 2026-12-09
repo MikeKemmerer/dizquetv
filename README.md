@@ -54,7 +54,8 @@ EPG (Guide Information) data is stored to `.dizquetv/xmltv.xml`
 <img src="https://raw.githubusercontent.com/vexorian/dizquetv/main/docs/plex-stream.png" width="500">
 
 ## Development
-This fork requires Node.js 22.12.0 or newer; the container images use Node 24.
+This fork requires Node.js 22.18.0 or newer in the 22.x line, or 24.11.0 or
+newer; the container images use Node 24.
 Build and run from source:
 ```
 npm ci
@@ -107,6 +108,10 @@ assets or locales, review and update this list; packaging from a Git checkout
 and the packaging test reject mismatches. `Dockerfile-builder` provides the
 required build tools but does not have Git metadata, so run the test from a
 checkout as well.
+
+The Docker build context is deny-by-default and uses the same allowlist for app
+sources. Final images copy only production dependencies, runtime source,
+resources, locales, and built public assets.
 
 The builder creates Linux x64, macOS x64, Windows x64, and Windows x86 archives.
 Automated packaged startup is tested on Linux x64; the macOS and Windows

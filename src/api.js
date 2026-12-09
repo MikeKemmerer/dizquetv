@@ -12,6 +12,7 @@ const timeSlotsService = require('./services/time-slots-service');
 const randomSlotsService = require('./services/random-slots-service');
 const throttle = require('./services/throttle');
 const safeUploadName = require('./services/safe-upload-name');
+const parseImageUpload = require('./services/parse-image-upload');
 const rateLimit = require('express-rate-limit');
 
 function safeString(object) {
@@ -366,7 +367,7 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
       }
     })
 
-    router.post('/api/upload/image', uploadRateLimit, async (req, res) => {
+    router.post('/api/upload/image', uploadRateLimit, parseImageUpload, async (req, res) => {
       try {
         if(!req.files || !req.files.image || Array.isArray(req.files.image)) {
             return res.status(400).send({
@@ -399,6 +400,8 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
         });
       } catch (err) {
           res.status(500).send('error');
+      } finally {
+          if (req.imageUploadCleanup) await req.imageUploadCleanup();
       }
     })
 

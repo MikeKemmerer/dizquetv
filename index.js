@@ -5,7 +5,6 @@ const unzip = require('unzipper')
 const path = require('path')
 const express = require('express')
 const bodyParser = require('body-parser')
-const fileUpload = require('express-fileupload');
 const i18next = require('i18next');
 const i18nextMiddleware = require('i18next-http-middleware/cjs');
 const configureServerI18n = require('./src/services/configure-server-i18n');
@@ -245,13 +244,6 @@ app.use(
     i18nextMiddleware.handle(i18next, {})
 );
 
-app.use(fileUpload({
-    createParentPath: true,
-    abortOnLimit: true,
-    limits: {
-        fileSize: 25 * 1024 * 1024
-    }
-}));
 app.use(bodyParser.json({limit: '50mb'}))
 
 app.get('/version.js', (req, res) => {

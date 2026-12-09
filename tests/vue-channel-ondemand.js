@@ -26,7 +26,8 @@ async function run() {
         onDemand: { isOnDemand: true, paused: true, modulo: 3600000, firstProgramModulo: 0, playedOffset: 300000 },
     }
     for (const invalid of ['../outside', '../../outside.json', '1/../../outside', '__proto__',
-        'constructor', '01', '-1', '1.0', '1e2', '1x', '', 10000, -1, 1.5, {}, [], null]) {
+        'constructor', '01', '-1', '1.0', '1e2', '1x', '', -1, 1.5,
+        Number.MAX_SAFE_INTEGER + 1, `${Number.MAX_SAFE_INTEGER + 1}`, {}, [], null]) {
         for (const field of ['number', '_originalChannelNumber']) {
             const input = copy(initial)
             input[field] = invalid
@@ -70,7 +71,8 @@ async function run() {
         assert.deepStrictEqual(deletions, [])
         assert.strictEqual(lookups.length, before)
         assert.strictEqual(await send({ number: '9' }, 'DELETE'), 200)
-        assert.deepStrictEqual(deletions, [9])
+        assert.strictEqual(await send({ number: 10000 }, 'DELETE'), 200)
+        assert.deepStrictEqual(deletions, [9, 10000])
     } finally {
         await new Promise(resolve => server.close(resolve))
         cache.clear()
@@ -121,18 +123,38 @@ async function run() {
     const activeOriginal = copy(initial)
     activeOriginal.onDemand.paused = false
     activeOriginal.onDemand.firstProgramModulo = 123456
+    activeOriginal.startTime = '2024-01-02T12:00:00.000Z'
     stored.set(1, copy(activeOriginal))
     cache.clear()
     onDemand.setActiveChannelService({ isActive: number => number === 1 })
     const activeRenumbered = { ...copy(activeOriginal), number: 2, _originalChannelNumber: 1 }
     const activeLookupStart = lookups.length
-    await channels.saveChannel(2, activeRenumbered, { allowRenumber: true })
+    const activeRenumberRealNow = Date.now
+    Date.now = () => new Date('2024-01-02T12:05:00.000Z').getTime()
+    try {
+        await channels.saveChannel(2, activeRenumbered, { allowRenumber: true })
+    } finally {
+        Date.now = activeRenumberRealNow
+    }
     assert.deepStrictEqual(lookups.slice(activeLookupStart), [1])
-    assert.deepStrictEqual(stored.get(2).onDemand, activeOriginal.onDemand,
-        'renumbering an active channel preserves its playback state and progress')
+    assert.strictEqual(stored.get(2).onDemand.paused, true,
+        'renumbering an active channel snapshots playback and pauses the destination')
+    assert.strictEqual(stored.get(2).onDemand.playedOffset, 300000)
     assert.strictEqual(stored.get(2).startTime, activeOriginal.startTime)
     assert.deepStrictEqual(stored.get(2).programs, activeOriginal.programs)
     assert.strictEqual(stored.get(2)._originalChannelNumber, undefined)
+    const destinationAfterSave = copy(stored.get(2))
+    cache.clear()
+    await channels.deleteChannel(1)
+    const originalConsoleError = console.error
+    console.error = () => {};
+    try {
+        await onDemand.registerChannelStopped(1, new Date('2024-01-02T12:06:00.000Z').getTime(), true)
+    } finally {
+        console.error = originalConsoleError
+    }
+    assert.deepStrictEqual(stored.get(2), destinationAfterSave,
+        'a disconnect callback for the removed source cannot advance the paused destination')
 
     onDemand.setActiveChannelService({ isActive: () => false })
     stored.set(1, copy(activeOriginal))

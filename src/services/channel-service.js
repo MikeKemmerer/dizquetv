@@ -6,7 +6,7 @@ function channelNumber(value) {
         if (!/^(0|[1-9][0-9]*)$/.test(value)) throw invalidChannelNumber();
         value = Number(value);
     }
-    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 9999) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
         throw invalidChannelNumber();
     }
     return value;

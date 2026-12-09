@@ -3,14 +3,24 @@
 const assert = require('assert');
 const {spawnSync} = require('child_process');
 const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const root = path.resolve(__dirname, '..');
 const owner = `dizquetv-validation-${crypto.randomUUID()}`;
 const image = `${owner}:local`;
+const buildImage = `${owner}-build:local`;
 const label = `dizquetv.validation.owner=${owner}`;
+const markers = [
+    '.env',
+    'private-backup-config/owner-settings.json',
+    'ordinary-stray-file.txt',
+];
 let containerCreated = false;
 let buildAttempted = false;
+let buildImageCreated = false;
+let context;
 let failed = false;
 
 function docker(args, timeout = 30000, check = true, input) {
@@ -25,13 +35,22 @@ function docker(args, timeout = 30000, check = true, input) {
 }
 
 function buildContext() {
+    context = fs.mkdtempSync(path.join(os.tmpdir(), `${owner}-context-`));
     const files = spawnSync('git', ['ls-files', '-z'], {cwd: root, timeout: 10000});
     assert.strictEqual(files.status, 0, 'Unable to list tracked build inputs');
     const archive = spawnSync('tar', ['-cf', '-', '--null', '-T', '-'], {
         cwd: root, input: files.stdout, timeout: 30000, maxBuffer: 128 * 1024 * 1024,
     });
     assert.strictEqual(archive.status, 0, `Unable to archive tracked inputs: ${archive.stderr}`);
-    return archive.stdout;
+    const extracted = spawnSync('tar', ['-xf', '-', '-C', context], {
+        input: archive.stdout, timeout: 30000, maxBuffer: 8 * 1024 * 1024,
+    });
+    assert.strictEqual(extracted.status, 0, `Unable to stage build context: ${extracted.stderr}`);
+    fs.writeFileSync(path.join(context, '.env'), 'SYNTHETIC_DOCKER_ENV_SENTINEL');
+    fs.mkdirSync(path.join(context, 'private-backup-config'), {recursive: true});
+    fs.writeFileSync(path.join(context, markers[1]), 'SYNTHETIC_DOCKER_BACKUP_SENTINEL');
+    fs.writeFileSync(path.join(context, markers[2]), 'SYNTHETIC_DOCKER_STRAY_SENTINEL');
+    return context;
 }
 
 function exec(args, timeout = 30000) {
@@ -117,10 +136,64 @@ async function main() {
     console.log('GPU: UNSUPPORTED/NOT TESTED (CPU-only; no GPU devices requested).');
     try {
         buildAttempted = true;
-        // A tracked-files-only archive excludes unrelated local test artifacts.
-        docker(['build', '--label', label, '-t', image, '-f', 'Dockerfile', '-'],
-            600000, true, buildContext());
+        const buildContextPath = buildContext();
+        for (const marker of markers) {
+            assert.ok(fs.existsSync(path.join(buildContextPath, marker)), `Missing synthetic context fixture ${marker}`);
+        }
+        docker(['build', '--label', label, '-t', image, '-f', 'Dockerfile', buildContextPath], 600000);
         console.log('PASS: repository Dockerfile built locally (no push).');
+        docker(['build', '--target', 'build', '--label', label, '-t', buildImage,
+            '-f', 'Dockerfile', buildContextPath], 600000);
+        buildImageCreated = true;
+        const forbiddenInputs = markers.concat([
+            'tests', 'docs', 'README.md', 'make_dist.sh', 'packaging-files.txt',
+        ]);
+        const buildCheck = `const fs=require('fs'); for (const p of ${JSON.stringify(forbiddenInputs)}) {
+            if (fs.existsSync('/home/node/app/' + p)) throw Error('private build input copied: ' + p);
+        }`;
+        docker(['run', '--rm', '--label', label, '--network', 'none', buildImage,
+            '/usr/local/bin/node', '-e', buildCheck], 30000);
+        console.log('PASS: synthetic .env, backup/config directory and stray file are absent from build stage.');
+
+        const imageArchive = path.join(context, 'image.tar');
+        docker(['image', 'save', '-o', imageArchive, image], 120000);
+        const archiveFile = (name) => {
+            const result = spawnSync('tar', ['-xOf', imageArchive, name], {
+                encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024,
+            });
+            return result.status === 0 ? result.stdout : undefined;
+        };
+        let layers;
+        const ociIndex = archiveFile('index.json');
+        if (ociIndex) {
+            const descriptor = JSON.parse(ociIndex).manifests[0];
+            const imageManifest = JSON.parse(archiveFile(`blobs/sha256/${descriptor.digest.slice('sha256:'.length)}`));
+            layers = imageManifest.layers.map(layer => ({
+                path: `blobs/sha256/${layer.digest.slice('sha256:'.length)}`,
+                mediaType: layer.mediaType,
+            }));
+        } else {
+            const dockerManifest = JSON.parse(archiveFile('manifest.json'))[0];
+            layers = dockerManifest.Layers.map(layer => ({path: layer, mediaType: ''}));
+        }
+        assert.ok(layers.length > 0, 'Expected distributable Docker image layers');
+        for (const layer of layers) {
+            const unpack = layer.mediaType.endsWith('+gzip')
+                ? 'gzip -dc | tar -tf -'
+                : layer.mediaType.endsWith('+zstd')
+                    ? 'zstd -dc | tar -tf -'
+                    : 'tar -tf -';
+            const listing = spawnSync('bash', ['-o', 'pipefail', '-c',
+                `tar -xOf "$1" "$2" | ${unpack}`, 'bash', imageArchive, layer.path], {
+                encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024,
+            });
+            assert.strictEqual(listing.status, 0, `Unable to inspect image layer ${layer.path}: ${listing.stderr}`);
+            for (const marker of markers) {
+                assert.ok(!listing.stdout.split('\n').some(name => name === marker || name.endsWith(`/${marker}`)),
+                    `Distributable layer ${layer.path} contains ${marker}`);
+            }
+        }
+        console.log('PASS: synthetic private inputs are absent from every distributable image layer.');
         docker(['create', '--name', owner, '--label', label, '--network', 'none',
             '--cpus', '2', '--memory', '1g', '--pids-limit', '128',
             image, '--database', '/validation', '--port', '8000', '--unlock']);
@@ -132,6 +205,9 @@ async function main() {
             throw new Error('App exited immediately after Docker startup');
         }
         await ready();
+        node(`const fs=require('fs'); for (const p of ${JSON.stringify(forbiddenInputs)}) {
+            if (fs.existsSync('/home/node/app/' + p)) throw Error('private runtime input copied: ' + p);
+        }`);
         console.log('PASS: app readiness via /api/version, with no network or published ports.');
 
         node(`require('fs').mkdirSync('/validation/media', {recursive:true})`);
@@ -217,6 +293,15 @@ async function main() {
                 console.log('PASS: owned image removed (shared base images/build cache left untouched).');
             }
         }
+        if (buildImageCreated) {
+            const info = docker(['image', 'inspect', '-f',
+                '{{index .Config.Labels "dizquetv.validation.owner"}}', buildImage], 15000, false);
+            if (info.status === 0 && info.stdout.trim() === owner) {
+                docker(['image', 'rm', buildImage], 20000);
+                console.log('PASS: owned build-stage image removed.');
+            }
+        }
+        if (context) fs.rmSync(context, {recursive: true, force: true});
     }
     if (!failed) console.log('DONE: CPU-only synthetic validation completed.');
 }

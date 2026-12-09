@@ -433,11 +433,14 @@ X-Plex-Token=${this.server.accessToken}`;
     updatePlex() {
         this.log("Updating plex status");
         const statusUrl = this.getStatusUrl();
+        let update;
         try {
-            axios.post(statusUrl);
+            update = axios.post(statusUrl).catch(() => {
+                this.log("Problem updating Plex playback status.");
+                return false;
+            });
         } catch (error) {
-            this.log(`Problem updating Plex status using status URL ${statusUrl}:`);
-            this.log(error);
+            this.log("Problem updating Plex playback status.");
             return false;
         }
         this.currTimeMs += this.updateInterval;
@@ -445,6 +448,7 @@ X-Plex-Token=${this.server.accessToken}`;
             this.currTimeMs = this.duration;
         }
         this.currTimeS = this.duration / 1000;
+        return update;
     }
 
     log(message) {

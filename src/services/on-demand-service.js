@@ -114,13 +114,11 @@ class OnDemandService
     }
 
     fixupChannelBeforeSave(channel, previousChannel, previousNumber) {
-        let isActive = false;
-        if (this.activeChannelService != null &&
-            (this.activeChannelService.isActive(channel.number) ||
-                (previousChannel != null && previousNumber != null && previousNumber !== channel.number &&
-                    this.activeChannelService.isActive(previousNumber)))) {
-            isActive = true;
-        }
+        const destinationIsActive = this.activeChannelService != null &&
+            this.activeChannelService.isActive(channel.number);
+        const renumberedActiveChannel = this.activeChannelService != null &&
+            previousChannel != null && previousNumber != null && previousNumber !== channel.number &&
+            this.activeChannelService.isActive(previousNumber);
         if (typeof(channel.onDemand) === 'undefined') {
             channel.onDemand = {};
         }
@@ -136,9 +134,11 @@ class OnDemandService
             if ( typeof(channel.onDemand.modulo) !== 'number') {
                 channel.onDemand.modulo = 1;
             }
-            if (isActive) {
+            if (destinationIsActive) {
                 // if it is active, the channel isn't paused
                 channel.onDemand.paused = false;
+            } else if (renumberedActiveChannel && pauseCurrentProgram(channel, Date.now())) {
+                channel.onDemand.paused = true;
             } else if (samePausedProgram(channel, previousChannel)) {
                 channel.onDemand.paused = true;
                 channel.onDemand.playedOffset = previousChannel.onDemand.playedOffset;

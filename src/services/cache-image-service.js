@@ -3,6 +3,7 @@ const express = require('express');
 const path = require('path');
 const axios = require('axios');
 const stream = require('stream');
+const crypto = require('crypto');
 
 /**
  * Manager a cache in disk for external images.
@@ -34,7 +35,7 @@ class CacheImageService {
                 const imgItem = this.db.find({url: hash})[0];
                 if(imgItem) {
                     const file = await this.getImageFromCache(imgItem.url);
-                    if(!file.length) {
+                    if(!file.length || !imgItem.mimeType) {
                         const fileMimeType = await this.requestImageAndStore(Buffer.from(imgItem.url, 'base64').toString('ascii'), imgItem);
                         res.set('content-type', fileMimeType);
                         next();
@@ -92,6 +93,10 @@ class CacheImageService {
         });
         const mimeType = response.headers['content-type'];
         const destination = path.join(this.cacheService.cachePath, this.imageCacheFolder, dbFile.url);
+        const temporaryPath = path.join(
+            path.dirname(destination),
+            `.${path.basename(destination)}-${crypto.randomUUID()}.tmp`
+        );
 
         return new Promise((resolve, reject) => {
             let size = 0;
@@ -104,13 +109,21 @@ class CacheImageService {
                     callback(null, chunk);
                 }
             });
-            const output = fs.createWriteStream(destination);
+            const output = fs.createWriteStream(temporaryPath, {flags: 'wx'});
             stream.pipeline(response.data, sizeLimit, output, (err) => {
                 if (err) {
-                    return reject(err);
+                    return fs.promises.unlink(temporaryPath)
+                        .catch(() => {})
+                        .then(() => reject(err));
                 }
-                this.db.update({_id: dbFile._id}, {url: dbFile.url, mimeType});
-                resolve(mimeType);
+                fs.promises.rename(temporaryPath, destination)
+                    .then(() => {
+                        this.db.update({_id: dbFile._id}, {url: dbFile.url, mimeType});
+                        resolve(mimeType);
+                    })
+                    .catch(error => fs.promises.unlink(temporaryPath)
+                        .catch(() => {})
+                        .then(() => reject(error)));
             });
         });
     }
