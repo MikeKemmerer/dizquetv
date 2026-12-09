@@ -6,8 +6,8 @@
   "scripts": {
     "test": "node tests/regression.js && node tests/api-clients.js && node tests/version-vue.js && node tests/vue-player-library.js && node tests/vue-guide.js && node tests/vue-schedules.js && node tests/vue-collections.js && node tests/vue-channel.js && node tests/vue-channel-ondemand.js && node tests/vue-channel-children.js && node tests/vue-channel-help.js && node tests/vue-channels.js && node tests/vue-plex-library.js && node tests/vue-notifications.js && node tests/vue-shell.js && node tests/vue-entrypoint.js && node tests/vue-migration-data-tools.js && node tests/vue-migration-programming.js && node tests/hdhr-discovery.js && node tests/i18next-compatibility.js && node web/vue/settings/components.test.js",
     "start": "node index.js",
-    "build": "browserify ./web/app.js -o ./web/public/bundle.js",
-    "dev-client": "watchify ./web/app.js -o ./web/public/bundle.js",
+    "build": "esbuild ./web/app.js --bundle --platform=browser --conditions=browser --main-fields=browser,main --alias:vue=vue/dist/vue.esm-bundler.js --define:__VUE_OPTIONS_API__=true --define:__VUE_PROD_DEVTOOLS__=false --define:__VUE_PROD_HYDRATION_MISMATCH_DETAILS__=false --outfile=./web/public/bundle.js",
+    "dev-client": "esbuild ./web/app.js --bundle --platform=browser --conditions=browser --main-fields=browser,main --alias:vue=vue/dist/vue.esm-bundler.js --define:__VUE_OPTIONS_API__=true --define:__VUE_PROD_DEVTOOLS__=false --define:__VUE_PROD_HYDRATION_MISMATCH_DETAILS__=false --outfile=./web/public/bundle.js --watch=forever",
     "dev-server": "nodemon index.js --ignore ./web/ --ignore ./db/ --ignore ./xmltv.xml",
     "compile": "babel index.js -d dist && babel src -d dist/src",
     "package": "sh ./make_dist.sh",
@@ -42,14 +42,15 @@
     "@babel/plugin-transform-class-properties": "8.1.5",
     "@commitlint/cli": "21.3.0",
     "@commitlint/config-conventional": "21.3.0",
-    "browserify": "17.0.1",
     "del-cli": "8.0.1",
-    "nexe": "3.3.7",
-    "nodemon": "3.1.14",
-    "watchify": "4.0.0"
+    "esbuild": "0.28.2",
+    "nodemon": "3.1.14"
   },
   "overrides": {
-    "merge": "2.1.1"
+    "merge": "2.1.1",
+    "nodemon": {
+      "minimatch": "11.0.12"
+    }
   },
   "babel": {
     "plugins": [

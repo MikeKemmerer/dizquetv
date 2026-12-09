@@ -3,7 +3,7 @@
 
 Create live TV channel streams from media on your Plex servers.
 
-**dizqueTV** ( *dis·keˈtiːˈvi* )  is a fork of the project previously-known as [pseudotv-plex](https://gitlab.com/DEFENDORe/pseudotv-plex) or [pseudotv](https://github.com/DEFENDORe/pseudotv). New repository because of lack of activity from the main repository and the name change is because projects with the old name already existed and were created long before this approach and it was causing confusion. You can migrate from pseudoTV 0.0.51 to dizqueTV by renaming the .pseudotv folder to .dizquetv and running the new executable (or doing a similar trick with the volumes used by the docker containers).
+**dizqueTV** ( *dis·keˈtiːˈvi* )  is a fork of the project previously-known as [pseudotv-plex](https://gitlab.com/DEFENDORe/pseudotv-plex) or [pseudotv](https://github.com/DEFENDORe/pseudotv). New repository because of lack of activity from the main repository and the name change is because projects with the old name already existed and were created long before this approach and it was causing confusion. You can migrate from pseudoTV 0.0.51 to dizqueTV by renaming the .pseudotv folder to .dizquetv and pointing dizqueTV at it (or doing a similar trick with the volumes used by the docker containers).
 
 <img src="https://raw.githubusercontent.com/vexorian/dizquetv/main/resources/dizquetv.png" width="200">
 
@@ -18,7 +18,7 @@ EPG (Guide Information) data is stored to `.dizquetv/xmltv.xml`
 - Ease of setup for xteve and Plex playback by mocking a HDHR server.
 - Configure your channels once, and play them just the same in any of the other devices.
 - Customize your channels and what they play. Make them display their logo while they play. Play filler content (&quot;commercials&quot;, music videos, prerolls, channel branding videos) at specific times to pad time.
-- Docker images; standalone binary builds are currently unavailable in this fork.
+- Docker images and portable standalone archives.
 - Supports nvidia for hardware encoding, including in docker.
 - Select media (desired programs and commercials) across multiple Plex servers
 - Includes a WEB TV Guide where you can even play channels in your desktop by using your local media player.
@@ -62,12 +62,62 @@ npm run build
 npm start
 ```
 
-The legacy Nexe packaging script targets Node 12, which cannot run the
-current dependencies. `npm run package` fails explicitly until a supported
-standalone packaging path is verified. Existing standalone binaries are not
-upgraded by this change.
+### Standalone archives
 
-Live Development: (using `nodemon` and `watchify`)
+The archive contains application source, built web assets, production
+dependencies, licenses, and the official Node.js 22.23.5 runtime. It is not a
+single executable, and does not include FFmpeg. Extract the entire archive and
+run `./dizquetv` on Linux/macOS, or `dizquetv.cmd` on Windows. The runtime
+requires the system libraries supported by the corresponding official Node
+distribution (Linux x64 requires glibc, not Alpine/musl).
+
+FFmpeg must be installed separately on the host. A fresh database defaults to
+`/usr/bin/ffmpeg`; on Windows, macOS, or a Linux installation with a different
+path, set the executable path in FFmpeg Settings (use `--unlock` when needed).
+Hardware encoding additionally requires appropriate drivers and FFmpeg support.
+
+The launcher uses an existing `.dizquetv` directory in the current working
+directory, as older versions did. Otherwise, it defaults to `$HOME/.dizquetv`
+on Unix or `%USERPROFILE%\.dizquetv` on Windows, rather than the extracted
+application directory. To use an existing database elsewhere, set `DATABASE` or
+pass `-d`/`--database`; command line arguments take precedence. Relative paths
+are relative to the directory from which you run the launcher. For example:
+
+```
+./dizquetv --port 8000 --database "/path/to/existing/.dizquetv" --unlock
+```
+
+Back up existing data before migrating or upgrading. Running `node index.js`
+directly from source retains its existing default of `./.dizquetv`.
+
+To build archives from a checkout on Linux, install the development dependencies
+with `npm ci`, then run `npm run package` for all targets, or
+`sh make_dist.sh linux` for Linux only. Other target selectors are `linux-x64`,
+`macos-x64`, `win-x64`, and `win-x86`. The builder requires `curl`, `tar`,
+`xz`, `unzip`, `zip`, and `sha256sum`. Node runtime downloads are pinned to
+hard-coded SHA-256 checksums from the official Node distribution; each resulting
+archive also has a `.sha256` file. Production dependencies are installed
+separately from the lockfile without lifecycle scripts. Cross-target packaging
+fails if the lockfile introduces platform-specific or installation-script
+production dependencies, or the installed tree contains native modules.
+
+The file allowlist `packaging-files.txt` prevents local databases, credentials
+and other untracked files from entering the archive. When adding tracked source,
+assets or locales, review and update this list; packaging from a Git checkout
+and the packaging test reject mismatches. `Dockerfile-builder` provides the
+required build tools but does not have Git metadata, so run the test from a
+checkout as well.
+
+The builder creates Linux x64, macOS x64, Windows x64, and Windows x86 archives.
+Automated packaged startup is tested on Linux x64; the macOS and Windows
+archives are structurally checked but have not been runtime-tested here.
+Run `node tests/packaging.js` for the Linux packaging/startup test, or
+`PACKAGING_TEST_ALL=1 node tests/packaging.js` to additionally build and check
+the other archives. The legacy release workflow still references old Nexe
+executable filenames and must be updated separately before it can publish these
+archives and their checksums.
+
+Live Development: (using `nodemon` and the configured client bundler)
 ```
 npm run dev-client
 npm run dev-server

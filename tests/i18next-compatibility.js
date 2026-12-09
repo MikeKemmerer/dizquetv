@@ -1,7 +1,8 @@
 const assert = require('assert')
 const http = require('http')
 const vm = require('vm')
-const browserify = require('browserify')
+const path = require('path')
+const esbuild = require('esbuild')
 const express = require('express')
 const i18next = require('i18next')
 const middleware = require('i18next-http-middleware/cjs')
@@ -94,11 +95,26 @@ function text(node) {
 }
 
 async function browserTests() {
-    const bundler = browserify()
-    bundler.require(require.resolve('../web/vue/shell'), { expose: 'shell' })
-    bundler.require(require.resolve('i18next'), { expose: 'i18next' })
-    bundler.require(require.resolve('vue'), { expose: 'vue' })
-    const bundle = await new Promise((resolve, reject) => bundler.bundle((error, code) => error ? reject(error) : resolve(code.toString())))
+    const result = await esbuild.build({
+        stdin: {
+            contents: "module.exports = { shell: require('./web/vue/shell'), i18next: require('i18next'), vue: require('vue') }",
+            resolveDir: path.resolve(__dirname, '..')
+        },
+        bundle: true,
+        platform: 'browser',
+        conditions: ['browser'],
+        mainFields: ['browser', 'main'],
+        alias: { vue: 'vue/dist/vue.esm-bundler.js' },
+        define: {
+            __VUE_OPTIONS_API__: 'true',
+            __VUE_PROD_DEVTOOLS__: 'false',
+            __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false'
+        },
+        format: 'iife',
+        globalName: 'bundledModules',
+        write: false
+    })
+    const bundle = result.outputFiles[0].text
 
     const requests = []
     let releaseEnglish
@@ -128,10 +144,9 @@ async function browserTests() {
         }
     }
     const context = vm.createContext({ window: browser, fetch, console, setTimeout, clearTimeout, URL, URLSearchParams })
-    const bundledRequire = vm.runInContext(bundle, context)
-    const shell = bundledRequire('shell')
-    const vue = bundledRequire('vue')
-    const translations = bundledRequire('i18next').createInstance()
+    vm.runInContext(bundle, context)
+    const { shell, vue, i18next: bundledI18next } = context.bundledModules
+    const translations = bundledI18next.createInstance()
 
     let finished = false
     const initializing = shell.initI18n(translations).then(result => { finished = true; return result })
@@ -175,7 +190,7 @@ async function browserTests() {
     assert.strictEqual(listeners.size, 0)
 
     failEnglish = true
-    const unavailable = bundledRequire('i18next').createInstance()
+    const unavailable = bundledI18next.createInstance()
     assert.strictEqual(await shell.initI18n(unavailable), unavailable)
     assert.strictEqual(unavailable.isInitialized, true)
     assert.strictEqual(unavailable.t('topMenu.guide'), 'topMenu.guide')

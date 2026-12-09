@@ -1,6 +1,7 @@
 FROM node:24.23.0-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl unzip xz-utils zip && rm -rf /var/lib/apt/lists/*
 WORKDIR /home/node/app
 COPY package*.json ./
 RUN npm ci --no-audit --no-fund
-COPY --from=vexorian/dizquetv:nexecache /var/nexe/* /var/nexe/
 COPY . .
