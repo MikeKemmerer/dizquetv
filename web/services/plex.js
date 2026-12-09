@@ -319,15 +319,7 @@ function createClient({ request: $http, browserWindow: $window, startInterval, c
     return exported;
 }
 
-module.exports = function ($http, $window, $interval) {
-    return createClient({
-        request: $http,
-        browserWindow: $window,
-        startInterval: $interval,
-        cancelInterval: (interval) => $interval.cancel(interval)
-    });
-};
-module.exports.createClient = createClient;
+module.exports = { createClient };
 
 function msToTime(duration) {
     var milliseconds = parseInt((duration % 1000) / 100),

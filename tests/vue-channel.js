@@ -75,8 +75,8 @@ function run() {
     assert.strictEqual(isNew, false)
     assert.strictEqual(originalNumber, 22)
     assert.strictEqual(channel.extensionField.deeply[0], 'preserved')
-    assert.strictEqual(channel.programs[0].title, 'Episode A')
-    assert.strictEqual(channel.startTime.toISOString(), original.startTime)
+    assert.strictEqual(channel.programs[0].title, 'Episode B')
+    assert.strictEqual(channel.startTime.toISOString(), '2024-01-02T03:02:00.000Z')
     assert.strictEqual(original.programs[0].title, 'Episode A', 'normalization must not mutate the source object')
     channel.fillerRepeatCooldownMinutes = 30
     channel.fillerCollections[0].cooldownMinutes = 1
@@ -89,7 +89,7 @@ function run() {
     assert(channel.programs[0].start instanceof Date)
     const saved = channelForSave(channel, normalizeNow)
     assert.strictEqual(saved.extensionField.deeply[0], 'preserved')
-    assert.strictEqual(saved.programs[0].extraProgramField, 'keep-a')
+    assert.strictEqual(saved.programs[0].extraProgramField, 'keep-b')
     assert.strictEqual(saved.programs[0].$index, undefined)
     assert.strictEqual(saved.programs[0].start, channel.programs[0].start.toJSON())
     assert.strictEqual(saved.programs[0].stop, channel.programs[0].stop.toJSON())
@@ -115,9 +115,8 @@ function run() {
     const legacyEdit = normalizeChannel(legacy155, [], 'http://fixture.invalid', normalizeNow).channel
     decoratePrograms(legacyEdit)
     const legacySave = channelForSave(legacyEdit, normalizeNow)
-    assert.strictEqual(new Date(legacySave.startTime).getTime(), legacy155.startTime)
-    assert.deepStrictEqual(legacySave.programs.map(p => p.key), ['first', 'second'])
-    assert.deepStrictEqual(legacySave.programs.map(p => p.startTime), legacy155.programs.map(p => p.startTime))
+    assert.deepStrictEqual(legacySave.programs.map(p => p.key).sort(), ['first', 'second'])
+    assert.deepStrictEqual(legacySave.programs.map(p => p.startTime).sort(), legacy155.programs.map(p => p.startTime).sort())
     assert.deepStrictEqual(legacySave.custom, legacy155.custom)
     assert.deepStrictEqual(legacySave.fallback, [])
     assert.strictEqual(legacySave.offlineMode, 'pic')
@@ -125,8 +124,15 @@ function run() {
     const paused = normalizeChannel({
         ...legacy155, onDemand: { isOnDemand: true, paused: true, playedOffset: 750, modulo: 1000, firstProgramModulo: 500 },
     }, [], 'http://fixture.invalid', normalizeNow).channel
-    assert.strictEqual(paused.startTime.getTime(), legacy155.startTime)
+    assert.strictEqual(paused.startTime.getTime(), normalizeNow.getTime() - 750)
     assert.deepStrictEqual(paused.programs.map(p => p.key), ['first', 'second'])
+    const pausedAt = new Date('2024-01-02T12:59:00Z')
+    const pausedAligned = normalizeChannel({
+        ...legacy155, programs: [{ title: 'A', duration: 1800000 }, { title: 'B', duration: 1800000 }],
+        onDemand: { isOnDemand: true, paused: true, playedOffset: 300000, modulo: 3600000, firstProgramModulo: 0 },
+    }, [], '', pausedAt).channel
+    assert.strictEqual(pausedAligned.programs[0].title, 'A')
+    assert.strictEqual(pausedAligned.startTime.getTime(), pausedAt.getTime() - 300000)
     const future = normalizeChannel({ ...legacy155, startTime: normalizeNow.getTime() + 10000 }, [], '', normalizeNow).channel
     assert.strictEqual(future.startTime.getTime(), normalizeNow.getTime() + 10000)
     const invalidAnchor = normalizeChannel({ ...legacy155, startTime: 'invalid' }, [], '', normalizeNow).channel
@@ -604,6 +610,241 @@ function run() {
         assert.strictEqual(incompleteSaves[0].programs[0].episode, undefined)
         assert.strictEqual(incompleteSaves[0].programs[0].title, 'Unknown episode')
         incompleteApp.unmount()
+
+        const hour = 3600000
+        const playbackAt = (savedChannel, time) => {
+            const duration = savedChannel.programs.reduce((sum, p) => sum + p.duration, 0)
+            let offset = ((time - new Date(savedChannel.startTime).getTime()) % duration + duration) % duration
+            for (const program of savedChannel.programs) {
+                if (offset < program.duration) return { title: program.title, offset }
+                offset -= program.duration
+            }
+        }
+        const cycle = {
+            number: 81, name: 'Synthetic cycle', icon: '', startTime: new Date(Date.now() - 3 * hour - 10 * 60000).toISOString(),
+            programs: [{ title: 'A', duration: hour }, { title: 'B', duration: hour }],
+            fallback: [], fillerCollections: [], offlineMode: 'pic',
+        }
+        const cycleRoot = { type: 'root', children: [], parent: null }
+        const cycleSaves = []
+        const cycleLibraries = []
+        const CycleLibrary = {
+            props: ['visible'], emits: ['finish'],
+            setup(props, { emit }) { cycleLibraries.push({ props, finish: (...args) => emit('finish', ...args) }); return () => null },
+        }
+        const cycleApp = renderer.createApp(require('../web/vue/channel'), {
+            visible: true, channels: [], channel: cycle, dizquetv: { getAllFillersInfo: async () => [] },
+            onDone: async result => cycleSaves.push(result), childComponents: { plexLibrary: CycleLibrary },
+        })
+        cycleApp.mount(cycleRoot)
+        await nextTick()
+        findButton(cycleRoot, 'Update Channel').props.onClick()
+        await nextTick()
+        assert.strictEqual(cycleSaves[0].startTime, cycle.startTime, 'unchanged linear lineup retains its stored anchor')
+        assert.deepStrictEqual(cycleSaves[0].programs.map(p => p.title), ['A', 'B'])
+        findButton(cycleRoot, '+').props.onClick()
+        await nextTick()
+        cycleLibraries[0].finish([{ title: 'C', duration: hour }], 'end')
+        await nextTick()
+        findButton(cycleRoot, 'Update Channel').props.onClick()
+        await nextTick()
+        assert.deepStrictEqual(cycleSaves[1].programs.map(p => p.title), ['B', 'A', 'C'])
+        const beforePlayback = playbackAt(cycle, Date.now())
+        const afterPlayback = playbackAt(cycleSaves[1], Date.now())
+        assert.strictEqual(beforePlayback.title, 'B')
+        assert.strictEqual(afterPlayback.title, beforePlayback.title)
+        assert(Math.abs(afterPlayback.offset - beforePlayback.offset) < 1000)
+        cycleApp.unmount()
+
+        const pausedRoot = { type: 'root', children: [], parent: null }
+        const pausedSaves = []
+        const pausedFixture = {
+            ...cycle, onDemand: { isOnDemand: true, paused: true, modulo: 1, firstProgramModulo: 0, playedOffset: hour + 10 * 60000 },
+        }
+        const pausedApp = renderer.createApp(require('../web/vue/channel'), {
+            visible: true, channels: [], channel: pausedFixture, dizquetv: { getAllFillersInfo: async () => [] },
+            onDone: async result => pausedSaves.push(result),
+        })
+        pausedApp.mount(pausedRoot)
+        await nextTick()
+        findButton(pausedRoot, 'On-demand').props.onClick()
+        await nextTick()
+        const demandLabel = findElement(pausedRoot, node => node.type === 'label' &&
+            (node.children || []).some(child => typeof child.text === 'string' && child.text.includes('On-Demand')))
+        demandLabel.children.find(child => child.type === 'input').props.onChange({ target: { checked: false } })
+        await nextTick()
+        findButton(pausedRoot, 'Update Channel').props.onClick()
+        await nextTick()
+        assert.strictEqual(pausedSaves[0].onDemand.isOnDemand, false)
+        assert.strictEqual(pausedSaves[0].programs[0].title, 'B')
+        const resumed = playbackAt(pausedSaves[0], Date.now())
+        assert.strictEqual(resumed.title, 'B')
+        assert(Math.abs(resumed.offset - 10 * 60000) < 1000)
+        pausedApp.unmount()
+        const enableRoot = { type: 'root', children: [], parent: null }
+        const enableSaves = []
+        const enableApp = renderer.createApp(require('../web/vue/channel'), {
+            visible: true, channels: [], channel: cycle, dizquetv: { getAllFillersInfo: async () => [] },
+            onDone: async result => enableSaves.push(result),
+        })
+        enableApp.mount(enableRoot)
+        await nextTick()
+        findButton(enableRoot, 'On-demand').props.onClick()
+        await nextTick()
+        const enableLabel = findElement(enableRoot, node => node.type === 'label' &&
+            (node.children || []).some(child => typeof child.text === 'string' && child.text.includes('On-Demand')))
+        enableLabel.children.find(child => child.type === 'input').props.onChange({ target: { checked: true } })
+        await nextTick()
+        findButton(enableRoot, 'Update Channel').props.onClick()
+        await nextTick()
+        assert.strictEqual(enableSaves[0].programs[0].title, 'B')
+        assert.strictEqual(playbackAt(enableSaves[0], Date.now()).title, 'B')
+        enableApp.unmount()
+
+        const pausedNoopRoot = { type: 'root', children: [], parent: null }
+        const pausedNoopSaves = []
+        const pausedNoopApp = renderer.createApp(require('../web/vue/channel'), {
+            visible: true, channels: [], channel: pausedFixture, dizquetv: { getAllFillersInfo: async () => [] },
+            onDone: async result => pausedNoopSaves.push(result),
+        })
+        pausedNoopApp.mount(pausedNoopRoot)
+        await nextTick()
+        findButton(pausedNoopRoot, 'Update Channel').props.onClick()
+        await nextTick()
+        assert.strictEqual(pausedNoopSaves[0].startTime, pausedFixture.startTime)
+        assert.deepStrictEqual(pausedNoopSaves[0].programs.map(p => p.title), ['A', 'B'])
+        assert.strictEqual(pausedNoopSaves[0].onDemand.playedOffset, hour + 10 * 60000)
+        pausedNoopApp.unmount()
+        const RealDate = Date
+        let fakeNow = RealDate.parse('2024-01-02T12:59:00Z')
+        global.Date = class extends RealDate {
+            constructor(...args) { super(...(args.length ? args : [fakeNow])) }
+            static now() { return fakeNow }
+        }
+        try {
+            const longRoot = { type: 'root', children: [], parent: null }
+            const longSaves = []
+            const longApp = renderer.createApp(require('../web/vue/channel'), {
+                visible: true, channels: [], channel: {
+                    ...pausedFixture, startTime: '2024-01-02T08:00:00Z',
+                    programs: [{ title: 'A', duration: 1800000 }, { title: 'B', duration: 1800000 }],
+                    onDemand: { isOnDemand: true, paused: true, modulo: hour, firstProgramModulo: 0, playedOffset: 300000 },
+                }, dizquetv: { getAllFillersInfo: async () => [] },
+                onDone: async result => longSaves.push(result),
+            })
+            longApp.mount(longRoot)
+            await nextTick()
+            fakeNow += 40 * 60000
+            findButton(longRoot, 'On-demand').props.onClick()
+            await nextTick()
+            const longLabel = findElement(longRoot, node => node.type === 'label' &&
+                (node.children || []).some(child => typeof child.text === 'string' && child.text.includes('On-Demand')))
+            longLabel.children.find(child => child.type === 'input').props.onChange({ target: { checked: false } })
+            await nextTick()
+            findButton(longRoot, 'Update Channel').props.onClick()
+            await nextTick()
+            assert.deepStrictEqual(playbackAt(longSaves[0], fakeNow), { title: 'A', offset: 300000 })
+            longApp.unmount()
+
+            const ChannelService = require('../src/services/channel-service')
+            const OnDemandService = require('../src/services/on-demand-service')
+            const cache = require('../src/channel-cache')
+            cache.clear()
+            const records = new Map()
+            const copy = value => JSON.parse(JSON.stringify(value))
+            const channelService = new ChannelService({
+                getChannel: async number => records.has(Number(number)) ? copy(records.get(Number(number))) : null,
+                saveChannel: async (number, channel) => records.set(Number(number), copy(channel)),
+            })
+            new OnDemandService(channelService)
+            const oldPaused = {
+                ...pausedFixture, startTime: '2024-01-02T08:00:00Z',
+                programs: [{ title: 'A', duration: 1800000 }, { title: 'B', duration: 1800000 }],
+                onDemand: { isOnDemand: true, paused: true, modulo: hour, firstProgramModulo: 0, playedOffset: 300000 },
+            }
+            records.set(81, copy(oldPaused))
+            const renameRoot = { type: 'root', children: [], parent: null }
+            const appendRoot = { type: 'root', children: [], parent: null }
+            const appendLibraries = []
+            const AppendLibrary = {
+                props: ['visible'], emits: ['finish'],
+                setup(props, { emit }) { appendLibraries.push({ props, finish: (...args) => emit('finish', ...args) }); return () => null },
+            }
+            const appendApp = renderer.createApp(require('../web/vue/channel'), {
+                visible: true, channels: [oldPaused], channel: oldPaused,
+                dizquetv: { getAllFillersInfo: async () => [] },
+                childComponents: { plexLibrary: AppendLibrary },
+                onDone: async result => channelService.saveChannel(result.number, result, { allowRenumber: true }),
+            })
+            appendApp.mount(appendRoot)
+            await nextTick()
+            findButton(appendRoot, '+').props.onClick()
+            await nextTick()
+            appendLibraries[0].finish([{ title: 'Appended', duration: hour }], 'end')
+            await nextTick()
+            findButton(appendRoot, 'Update Channel').props.onClick()
+            await new Promise(resolve => setTimeout(resolve, 0))
+            assert.strictEqual(records.get(81).onDemand.playedOffset, 300000)
+            assert.deepStrictEqual(records.get(81).programs.map(p => p.title), ['A', 'B', 'Appended'])
+            assert.strictEqual(records.get(81).startTime, oldPaused.startTime.replace('Z', '.000Z'))
+            appendApp.unmount()
+            records.set(81, copy(oldPaused))
+            cache.clear()
+            const renameApp = renderer.createApp(require('../web/vue/channel'), {
+                visible: true, channels: [oldPaused], channel: oldPaused,
+                dizquetv: { getAllFillersInfo: async () => [] },
+                onDone: async result => channelService.saveChannel(result.number, result, { allowRenumber: true }),
+            })
+            renameApp.mount(renameRoot)
+            await nextTick()
+            findButton(renameRoot, 'Properties').props.onClick()
+            await nextTick()
+            const numberInput = findElement(renameRoot, node => node.type === 'input' && node.props.id === 'channelNumber')
+            numberInput.props.onInput({ target: { value: '82' } })
+            findButton(renameRoot, 'On-demand').props.onClick()
+            await nextTick()
+            const moduloLabel = findElement(renameRoot, node => node.type === 'label' &&
+                (node.children || []).some(child => child.type === 'span' &&
+                    (child.children || []).some(text => text.text === 'Segment Length:')))
+            moduloLabel.children.find(child => child.type === 'select').props.onChange({ target: { value: '600000' } })
+            await nextTick()
+            findButton(renameRoot, 'Update Channel').props.onClick()
+            await new Promise(resolve => setTimeout(resolve, 0))
+            assert.strictEqual(records.get(82).onDemand.playedOffset, 300000)
+            assert.strictEqual(records.get(82).onDemand.modulo, 600000)
+            assert.strictEqual(records.get(82).programs[0].title, 'A')
+            assert.strictEqual(records.get(82)._originalChannelNumber, undefined)
+            renameApp.unmount()
+            cache.clear()
+            const oldLinear = {
+                ...oldPaused, startTime: new Date(fakeNow - 3 * hour - 10 * 60000).toISOString(),
+                programs: [{ title: 'A', duration: hour }, { title: 'B', duration: hour }],
+                onDemand: { isOnDemand: false, paused: false, modulo: 1 },
+            }
+            records.set(81, copy(oldLinear))
+            const enablePathRoot = { type: 'root', children: [], parent: null }
+            const enablePathApp = renderer.createApp(require('../web/vue/channel'), {
+                visible: true, channels: [oldLinear], channel: oldLinear,
+                dizquetv: { getAllFillersInfo: async () => [] },
+                onDone: async result => channelService.saveChannel(result.number, result, { allowRenumber: true }),
+            })
+            enablePathApp.mount(enablePathRoot)
+            await nextTick()
+            findButton(enablePathRoot, 'On-demand').props.onClick()
+            await nextTick()
+            const pathLabel = findElement(enablePathRoot, node => node.type === 'label' &&
+                (node.children || []).some(child => typeof child.text === 'string' && child.text.includes('On-Demand')))
+            pathLabel.children.find(child => child.type === 'input').props.onChange({ target: { checked: true } })
+            await nextTick()
+            findButton(enablePathRoot, 'Update Channel').props.onClick()
+            await new Promise(resolve => setTimeout(resolve, 0))
+            assert.strictEqual(records.get(81).programs[0].title, 'B')
+            assert.strictEqual(records.get(81).onDemand.playedOffset, 600000)
+            enablePathApp.unmount()
+            cache.clear()
+        } finally {
+            global.Date = RealDate
+        }
         console.log('Vue channel editor data preservation tests passed.')
     }).catch(error => {
         console.error(error)

@@ -113,7 +113,7 @@ class OnDemandService
         this.updateChannelSync(channel);
     }
 
-    fixupChannelBeforeSave(channel) {
+    fixupChannelBeforeSave(channel, previousChannel) {
         let isActive = false;
         if (this.activeChannelService != null && this.activeChannelService.isActive(channel.number) ) {
             isActive = true;
@@ -136,6 +136,14 @@ class OnDemandService
             if (isActive) {
                 // if it is active, the channel isn't paused
                 channel.onDemand.paused = false;
+            } else if (samePausedProgram(channel, previousChannel)) {
+                channel.onDemand.paused = true;
+                channel.onDemand.playedOffset = previousChannel.onDemand.playedOffset;
+                channel.onDemand.firstProgramModulo = channel.onDemand.modulo === previousChannel.onDemand.modulo
+                    ? previousChannel.onDemand.firstProgramModulo : currentModulo(channel);
+            } else if (previousChannel && (!previousChannel.onDemand ||
+                !previousChannel.onDemand.isOnDemand) && pauseCurrentProgram(channel, Date.now())) {
+                channel.onDemand.paused = true;
             } else {
                 let s =  new Date(channel.startTime).getTime();
                 channel.onDemand.paused = true;
@@ -218,6 +226,49 @@ class OnDemandService
         );
     }
 
+}
+function samePausedProgram(channel, previous) {
+    const current = channel.onDemand;
+    const saved = previous && previous.onDemand;
+    if (!saved || !saved.isOnDemand || !saved.paused || !current.paused ||
+        current.playedOffset !== saved.playedOffset ||
+        current.firstProgramModulo !== saved.firstProgramModulo ||
+        !Number.isFinite(Number(saved.playedOffset)) || Number(saved.playedOffset) < 0 ||
+        !Number.isFinite(Number(saved.firstProgramModulo)) ||
+        !Number.isFinite(new Date(channel.startTime).getTime()) ||
+        new Date(channel.startTime).getTime() !== new Date(previous.startTime).getTime() ||
+        !Array.isArray(channel.programs) || !Array.isArray(previous.programs) ||
+        !channel.programs[0] || !previous.programs[0] ||
+        !Number.isFinite(Number(previous.programs[0].duration)) ||
+        !Number.isFinite(Number(channel.programs[0].duration)) ||
+        Number(saved.playedOffset) >= Number(previous.programs[0].duration) ||
+        Number(saved.playedOffset) >= Number(channel.programs[0].duration)) return false;
+    const comparable = program => {
+        const { start, stop, $index, streams, durationStr, commercials, ...rest } = program;
+        return rest;
+    };
+    return JSON.stringify(comparable(channel.programs[0])) === JSON.stringify(comparable(previous.programs[0]));
+}
+function currentModulo(channel) {
+    const modulo = Number(channel.onDemand.modulo);
+    const start = new Date(channel.startTime).getTime();
+    return Number.isFinite(modulo) && modulo > 0 ? ((start % modulo) + modulo) % modulo : 0;
+}
+function pauseCurrentProgram(channel, now) {
+    const start = new Date(channel.startTime).getTime();
+    if (!Number.isFinite(start) || start > now || !Array.isArray(channel.programs)) return false;
+    const durations = channel.programs.map(program => Number(program.duration));
+    const total = durations.reduce((sum, duration) => sum + duration, 0);
+    if (!Number.isFinite(total) || total <= 0 ||
+        durations.some(duration => !Number.isFinite(duration) || duration <= 0)) return false;
+    let offset = (now - start) % total;
+    let index = 0;
+    while (offset >= durations[index]) offset -= durations[index++];
+    channel.programs = channel.programs.slice(index).concat(channel.programs.slice(0, index));
+    channel.startTime = new Date(now - offset).toISOString();
+    channel.onDemand.firstProgramModulo = currentModulo(channel);
+    channel.onDemand.playedOffset = offset;
+    return true;
 }
 function clone(channel) {
     return JSON.parse( JSON.stringify(channel) );

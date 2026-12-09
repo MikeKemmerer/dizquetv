@@ -1,5 +1,4 @@
 const assert = require('assert')
-const Module = require('module')
 const vue = require('vue')
 const Version = require('../web/vue/shell/version')
 
@@ -34,18 +33,6 @@ const renderer = vue.createRenderer({
     },
     patchProp: (item, key, oldValue, value) => { item.props[key] = value }
 })
-
-const originalLoad = Module._load
-let directive
-try {
-    Module._load = function (request, parent, isMain) {
-        if (request === 'vue') return { ...vue, createApp: renderer.createApp }
-        return originalLoad.call(this, request, parent, isMain)
-    }
-    directive = require('../web/version-vue')
-} finally {
-    Module._load = originalLoad
-}
 
 function find(item, predicate) {
     if (predicate(item)) return item
@@ -89,18 +76,11 @@ async function checkVersion(mount) {
 
 async function run() {
     await checkVersion((dizquetv, root) => {
-        let destroy
-        directive(dizquetv).link({
-            $on: (event, callback) => { assert.strictEqual(event, '$destroy'); destroy = callback }
-        }, [root])
-        return destroy
-    })
-    await checkVersion((dizquetv, root) => {
         const app = renderer.createApp(Version, { dizquetv })
         app.mount(root)
         return () => app.unmount()
     })
-    console.log('Vue legacy and standalone version checks passed')
+    console.log('Vue version checks passed')
 }
 
 run().catch((error) => { console.error(error); process.exitCode = 1 })

@@ -339,15 +339,17 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
         await channelService.saveChannel( req.body.number, req.body );
         res.send( { number: req.body.number} )
       } catch(err) {
+        if (err && err.code === 'INVALID_CHANNEL_NUMBER') return res.status(400).send('Invalid channel number');
         console.error(err);
         res.status(500).send("error");
       }
     })
     router.put('/api/channel', async (req, res) => {
       try {
-        await channelService.saveChannel( req.body.number, req.body );
+        await channelService.saveChannel( req.body.number, req.body, { allowRenumber: true } );
         res.send( { number: req.body.number} )
       } catch(err) {
+        if (err && err.code === 'INVALID_CHANNEL_NUMBER') return res.status(400).send('Invalid channel number');
         console.error(err);
         res.status(500).send("error");
       }
@@ -358,6 +360,7 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
         await channelService.deleteChannel(req.body.number);
         res.send( { number: req.body.number} )
       } catch(err) {
+        if (err && err.code === 'INVALID_CHANNEL_NUMBER') return res.status(400).send('Invalid channel number');
         console.error(err);
        res.status(500).send("error");
       }

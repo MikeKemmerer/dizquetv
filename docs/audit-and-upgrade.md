@@ -79,6 +79,7 @@ Severity reflects the issue/advisory, not proof that a particular deployment is 
 | 8 | MEDIUM | `src/api.js`; `src/plex.js` | 90-96; request methods | The unauthenticated foreign-status endpoint constructs a Plex client from caller-supplied server data and makes an outbound request. This exposes a limited success/failure response for arbitrary destinations. Restricting destinations or requiring authentication affects Plex server discovery and needs an explicit compatibility policy. | Source-confirmed request path; exploit not exercised; unresolved |
 | 9 | HIGH | `index.js`; `src/services/uploaded-image-static.js` | image static routes; 1-31 | An unauthenticated caller could upload HTML/SVG and cause active content to be served from the application origin. Cached remote content could also have an active MIME type. Responses now have `nosniff` and sandboxed CSP; non-raster types are served as attachments. Tests exercise HTML, SVG, raster files, encoded paths and cache MIME handling. SVG artwork is no longer displayed inline on these routes. | Source-confirmed serving path; response hardening tested with local synthetic files |
 | 10 | HIGH | `web/services/plex.js`; `src/xmltv.js` | Plex metadata mapping; guide icon generation | Imported Plex artwork URLs contain the Plex access token in the query string. With image caching disabled, the guide emits these URLs, exposing the token to anyone able to read it. Existing stored program data can also contain these URLs. Replacing them requires a compatible authenticated artwork proxy and a migration for existing data; it is not fixed by the Vue transition. | Source-confirmed data flow; no real token or Plex service was used; unresolved |
+| 11 | CRITICAL | `src/api.js`; `src/services/channel-service.js`; `src/dao/channel-db.js` | Channel save/delete routes and file operations | An unauthenticated caller able to reach the API could supply a path-bearing channel number to the delete route and delete a JSON file outside the channel directory. Save and delete now reject noncanonical channel numbers and numbers outside 0–9999 before database access; invalid HTTP requests receive 400. Synthetic HTTP and database-spy regressions cover traversal rejection. This also rejects previously accepted malformed or out-of-range channel identifiers. | Source-confirmed path and fixed regression; no real files targeted |
 
 Other verified dependency remediations: `request` and older Axios findings were removed by the Axios migration; the `unzipper` Zip Slip advisory was addressed by its patched version; the `diskdb` nested merge advisory was addressed by the 2.1.1 override; and the filesystem backend's critical advisory was eliminated by removing the backend from server locale loading. The complete audit is not clean: with the retained Nexe 3.3.7 binary builder, `npm audit` reports **27 affected packages** (1 critical, 11 high, 11 moderate, 4 low); `npm audit --omit=dev` reports **3 affected production packages** (2 high, 1 moderate), representing two unique advisories. The critical Nexe/decompress finding remains unresolved because the newer Nexe build did not pass startup verification.
 
@@ -110,9 +111,37 @@ Dependency follow-up: `npm ci --no-audit --no-fund`, `npm test`, `npm run build`
 
 Standalone replacement investigation: a temporary `@yao-pkg/pkg` 6.26.3 Linux x64 build including the public, resources and locale assets started with a fresh synthetic database and reported Node 24.23.0. The home page, frontend bundle, English catalog, show and filler listing endpoints returned HTTP 200; synthetic show and filler creation returned IDs. FFmpeg was unavailable, so streaming and transcoding were not verified. A Windows x86 build could not be produced on the Linux host because the tested packager's Node 24 x86 binary was absent from its cache and it could not cross-build that target. macOS and Windows x64 were not verified. Adding this packager also introduced a high-severity development dependency finding in `tar` 7.5.24; archive exploitation through this build was not tested. The trial dependency was removed, and the existing release artifacts remain unchanged.
 
-The frontend entrypoint now mounts the Vue 3 shell for all eight routes. AngularJS and its npm integrations are no longer runtime dependencies, although legacy source files and characterization tests remain pending cleanup. Synthetic browser tests exercised navigation, channel and collection editing, settings, mocked Plex import, and schedule generation; they do not establish exhaustive feature parity or production compatibility. On-demand behavior, Plex authentication, playback, packaged binaries, and real data migrations still require verification. The remaining security findings above are not fixed by the Vue transition.
+The frontend entrypoint now mounts the Vue 3 shell for all eight routes. AngularJS and its npm integrations are no longer runtime dependencies; unused Angular controllers, directives, extensions, templates, views, Vue bridge, and API service dependency-injection wrappers have been removed. Schedule parity characterization is retained as explicit fixtures, and the Vue shell and API tests use the framework-independent client factories. Third-party attribution for removed extensions is recorded below. The Nexe build copies the web directory and packages it recursively, so the removed assets will no longer be present in newly built binaries; standalone packaging has not been reverified after this cleanup. Synthetic browser tests exercised navigation, channel and collection editing, settings, mocked Plex import, and schedule generation; they do not establish exhaustive feature parity or production compatibility. On-demand behavior, Plex authentication, playback, packaged binaries, and real data migrations still require verification. The remaining security findings above are not fixed by the Vue transition.
 
-The production dependency audit reports six findings and is not clean; the full development audit includes a critical build-time Nexe/decompress advisory. No CI audit gate could be added because the GitHub App lacks workflow-update permission. Full audit evidence is recorded above.
+The production dependency audit reports three affected packages and is not clean; the full development audit includes a critical build-time Nexe/decompress advisory. No CI audit gate could be added because the GitHub App lacks workflow-update permission. Full audit evidence is recorded above.
+
+### Retired frontend attribution
+
+The retired AngularJS frontend included angular-drag-and-drop-lists v2.1.0,
+https://github.com/marceljuenemann/angular-drag-and-drop-lists
+(Copyright (c) 2014 Marcel Juenemann; Copyright (c) 2014–2017 Google Inc.),
+angular-lazy-load (Copyright (c) 2014 Paweł Wszoła), and angularjs Scroll Glue
+v2.1.0, https://github.com/Luegg/angularjs-scroll-glue.
+
+The MIT license notice for the first two projects is:
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
 
 ## Staging, backup, and rollback
 

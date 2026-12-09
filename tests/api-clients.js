@@ -20,7 +20,11 @@ async function testDizquetv() {
         return Promise.resolve({ status, data: { endpoint: config.url } });
     };
     request.get = (url) => request({ method: 'GET', url });
-    const clients = [dizquetv.createClient(request), new dizquetv(request, { defer: deferred })];
+    let injectedDeferrals = 0;
+    const clients = [dizquetv.createClient(request), dizquetv.createClient(request, () => {
+        injectedDeferrals++;
+        return deferred();
+    })];
 
     for (const client of clients) {
         async function expectCall(promise, expected) {
@@ -72,6 +76,7 @@ async function testDizquetv() {
         calls.pop();
         status = 200;
     }
+    assert.strictEqual(injectedDeferrals, 2);
 
     const error = new Error('synthetic failure');
     const failed = dizquetv.createClient(() => Promise.reject(error));
@@ -80,7 +85,7 @@ async function testDizquetv() {
 }
 
 async function testPlexAuth() {
-    for (const useAngularWrapper of [false, true]) {
+    {
         const calls = [];
         let callback;
         let cancelled = 0;
@@ -100,10 +105,7 @@ async function testPlexAuth() {
         };
         const startInterval = (fn, delay) => { assert.strictEqual(delay, 2000); callback = fn; return timer; };
         const cancelInterval = (id) => { assert.strictEqual(id, timer); cancelled++; };
-        startInterval.cancel = cancelInterval;
-        const client = useAngularWrapper
-            ? new plex(request, browserWindow, startInterval)
-            : plex.createClient({ request, browserWindow, startInterval, cancelInterval });
+        const client = plex.createClient({ request, browserWindow, startInterval, cancelInterval });
         const login = client.login();
         await tick();
         assert.strictEqual(opened[1], '_blank');

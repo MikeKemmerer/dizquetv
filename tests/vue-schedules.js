@@ -4,6 +4,7 @@ const { parse } = require('@vue/compiler-dom');
 const { TimeSlotsScheduleEditor: Time, RandomSlotsScheduleEditor: Random, TimeSlotsTimeEditor: TimeEditor } = require('../web/vue/schedules');
 const { DAY, WEEK, MINUTE } = require('../web/vue/schedules/shared');
 const getShowData = require('../web/services/get-show-data')();
+const characterization = require('./fixtures/schedule-characterization');
 
 global.Document = class Document {};
 global.ShadowRoot = class ShadowRoot {};
@@ -68,14 +69,6 @@ function findNode(el, predicate) {
         if (found) return found;
     }
 }
-function legacy(path, api) {
-    let linker;
-    const scope = { linker: value => { linker = value; }, onDone() {} };
-    const timeout = callback => { if (callback) callback(); };
-    require(path)(timeout, api, getShowData).link(scope);
-    return { scope, linker };
-}
-
 async function run() {
     for (const component of [Time, Random, TimeEditor]) {
         parse(component.template);
@@ -213,44 +206,27 @@ async function run() {
     ] });
     assert.deepStrictEqual(r.vm.schedule.slots.map(slot => slot.weightPercentage), ['33.33%', '66.67%']);
 
-    // Compare options and state transitions with the still-shipped Angular editors.
-    global.angular = { toJson: JSON.stringify };
-    const oldTime = legacy('../web/directives/time-slots-schedule-editor', api);
-    const oldRandom = legacy('../web/directives/random-slots-schedule-editor', api);
-    oldTime.linker.startDialog(programs, 500);
+    // Characterize the options and transitions formerly compared to the legacy editors.
     t.linker.startDialog(programs, 500);
-    for (const key of ['periodOptions', 'latenessOptions', 'padOptions', 'flexOptions', 'orderOptions']) {
-        assert.deepStrictEqual(plain(t.vm[key]), oldTime.scope[key], key);
+    for (const [key, expected] of Object.entries(characterization.timeOptions)) {
+        assert.deepStrictEqual(plain(t.vm[key]), expected, key);
     }
-    assert.deepStrictEqual(plain(t.vm.schedule), oldTime.scope.schedule);
-    oldTime.scope.finishedAddingTime({ time: 60000 });
+    assert.deepStrictEqual(plain(t.vm.schedule), characterization.timeSchedule);
     t.vm.finishedAddingTime({ time: 60000 });
-    oldTime.scope.schedule.period = WEEK;
     t.vm.schedule.period = WEEK;
-    oldTime.scope.periodChanged();
     t.vm.periodChanged();
-    assert.deepStrictEqual(plain(t.vm.schedule), oldTime.scope.schedule);
-    oldTime.scope.schedule.period = DAY;
+    assert.deepStrictEqual(plain(t.vm.schedule), characterization.weeklySchedule);
     t.vm.schedule.period = DAY;
-    oldTime.scope.periodChanged();
     t.vm.periodChanged();
-    assert.deepStrictEqual(plain(t.vm.schedule), oldTime.scope.schedule);
-    oldRandom.linker.startDialog(programs, 500);
+    assert.deepStrictEqual(plain(t.vm.schedule), characterization.dailySchedule);
     r.linker.startDialog(programs, 500);
-    for (const key of ['durationOptions', 'padOptions', 'padStyleOptions', 'distributionOptions', 'flexOptions', 'orderOptions']) {
-        assert.deepStrictEqual(plain(r.vm[key]), oldRandom.scope[key], key);
+    for (const [key, expected] of Object.entries(characterization.randomOptions)) {
+        assert.deepStrictEqual(plain(r.vm[key]), expected, key);
     }
-    const oldCooldown = plain(oldRandom.scope.cooldownOptions);
-    oldCooldown.find(o => o.description === '2 Days').id = 2 * DAY;
-    assert.deepStrictEqual(plain(r.vm.cooldownOptions), oldCooldown);
-    oldRandom.scope.addSlot();
     r.vm.addSlot();
-    oldRandom.scope.schedule.randomDistribution = 'weighted';
     r.vm.schedule.randomDistribution = 'weighted';
-    oldRandom.scope.randomDistributionChanged();
     r.vm.randomDistributionChanged();
-    assert.deepStrictEqual(plain(r.vm.schedule), oldRandom.scope.schedule);
-    delete global.angular;
+    assert.deepStrictEqual(plain(r.vm.schedule), characterization.weightedSchedule);
 
     const nestedDone = [];
     const nested = renderer.createApp(TimeEditor, {

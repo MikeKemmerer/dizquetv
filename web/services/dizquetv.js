@@ -391,7 +391,4 @@ function createClient(request, defer) {
     }
 }
 
-module.exports = function ($http, $q) {
-    return createClient($http, () => $q.defer());
-};
-module.exports.createClient = createClient;
+module.exports = { createClient };

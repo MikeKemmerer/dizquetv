@@ -116,6 +116,33 @@ function makeDefaultChannel(channels, baseUrl, now = new Date()) {
     return channel
 }
 
+function anchorCurrentProgram(channel, now = new Date()) {
+    const time = now.getTime()
+    let start = new Date(channel.startTime).getTime()
+    const durations = channel.programs.map(program => Number(program.duration))
+    const total = durations.reduce((sum, duration) => sum + duration, 0)
+    if (!Number.isFinite(time) || !Number.isFinite(start) ||
+        !Number.isFinite(total) || total <= 0 ||
+        durations.some(duration => !Number.isFinite(duration) || duration < 0)) return false
+    const onDemand = channel.onDemand || {}
+    if (onDemand.isOnDemand && onDemand.paused) {
+        const offset = Number(onDemand.playedOffset)
+        if (!Number.isFinite(offset) || offset < 0) return false
+        start = time - offset
+    }
+    if (start > time) return false
+    const elapsed = ((time - start) % total + total) % total
+    let accumulated = 0
+    let index = 0
+    while (index < durations.length && accumulated + durations[index] <= elapsed) {
+        accumulated += durations[index++]
+    }
+    if (index >= durations.length) return false
+    channel.programs = channel.programs.slice(index).concat(channel.programs.slice(0, index))
+    channel.startTime = new Date(time - (elapsed - accumulated))
+    return true
+}
+
 function normalizeChannel(source, channels, baseUrl, now = new Date()) {
     const isNew = source == null
     const channel = isNew
@@ -162,8 +189,16 @@ function normalizeChannel(source, channels, baseUrl, now = new Date()) {
         ? new Date(channel.startTime)
         : new Date(channel.startTime)
 
-    // Keep the stored anchor and order intact until the user edits them.
-    return { channel, isNew, originalNumber }
+    const originalProgramming = { startTime: new Date(channel.startTime), programs: clone(channel.programs) }
+    const anchored = anchorCurrentProgram(channel, now)
+    return { channel, isNew, originalNumber, originalProgramming, anchored }
+}
+
+function programmingSnapshot(channel) {
+    return JSON.stringify({
+        startTime: channel.startTime,
+        programs: channel.programs.map(({ start, stop, $index, ...program }) => program),
+    })
 }
 
 function decoratePrograms(channel) {
@@ -453,6 +488,11 @@ module.exports = {
             libraryLimit.value = Math.max(0, sizeLimit.value - channel.programs.length)
         }
         refreshDuration()
+        const initialProgrammingSnapshot = programmingSnapshot(channel)
+        const initialOnDemand = JSON.stringify(channel.onDemand)
+        const openedAt = Date.now()
+        const initiallyPaused = Boolean(channel.onDemand.isOnDemand && channel.onDemand.paused)
+        const anchoredStartTime = channel.startTime.getTime()
         watch(() => channel.startTime, refreshDuration)
 
         function child(name, childProps, handlers) {
@@ -996,6 +1036,33 @@ module.exports = {
                 return false
             }
             const saved = channelForSave(channel)
+            const unchangedProgramming = initialProgrammingSnapshot === programmingSnapshot(channel)
+            const unchangedPausedFirstProgram = initiallyPaused && channel.onDemand.isOnDemand &&
+                channel.onDemand.paused && channel.startTime.getTime() === anchoredStartTime &&
+                initial.originalProgramming && initial.originalProgramming.programs.length > 0 &&
+                channel.programs.length > 0 &&
+                Number(props.channel.onDemand.playedOffset) >= 0 &&
+                Number(props.channel.onDemand.playedOffset) < Number(initial.originalProgramming.programs[0].duration) &&
+                programmingSnapshot({ startTime: channel.startTime, programs: [channel.programs[0]] }) ===
+                programmingSnapshot({ startTime: channel.startTime, programs: [initial.originalProgramming.programs[0]] })
+            if (!initial.isNew && initial.anchored && initial.originalProgramming &&
+                ((unchangedProgramming && initialOnDemand === JSON.stringify(channel.onDemand)) ||
+                    unchangedPausedFirstProgram)) {
+                saved.startTime = initial.originalProgramming.startTime.toJSON()
+                if (unchangedProgramming) saved.programs = clone(initial.originalProgramming.programs)
+                const original = { startTime: new Date(saved.startTime), programs: saved.programs }
+                decoratePrograms(original)
+                saved.programs = original.programs.map(({ $index, ...program }) => program)
+            } else if (initiallyPaused && !channel.onDemand.isOnDemand &&
+                channel.startTime.getTime() === anchoredStartTime) {
+                saved.startTime = new Date(anchoredStartTime + Date.now() - openedAt).toJSON()
+                const shifted = { startTime: new Date(saved.startTime), programs: saved.programs }
+                decoratePrograms(shifted)
+                saved.programs = shifted.programs.map(({ $index, ...program }) => program)
+            }
+            if (!initial.isNew && Number(saved.number) !== Number(originalNumber.value)) {
+                saved._originalChannelNumber = originalNumber.value
+            }
             const json = JSON.stringify(saved)
             if (json.length > 50 * 1000 * 1000) {
                 error.value = { any: true, tab: 'programming', programs: "Channel is too large, can't save." }

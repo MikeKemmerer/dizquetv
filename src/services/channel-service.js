@@ -1,6 +1,23 @@
 const events = require('events')
 const channelCache = require("../channel-cache");
 
+function channelNumber(value) {
+    if (typeof value === 'string') {
+        if (!/^(0|[1-9][0-9]*)$/.test(value)) throw invalidChannelNumber();
+        value = Number(value);
+    }
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 9999) {
+        throw invalidChannelNumber();
+    }
+    return value;
+}
+
+function invalidChannelNumber() {
+    const error = new Error('Invalid channel number');
+    error.code = 'INVALID_CHANNEL_NUMBER';
+    return error;
+}
+
 class ChannelService extends events.EventEmitter {
 
     constructor(channelDB) {
@@ -14,8 +31,18 @@ class ChannelService extends events.EventEmitter {
     }
 
     async saveChannel(number, channelJson, options) {
-        
+        number = channelNumber(number);
+        const hasOriginalNumber = channelJson != null &&
+            Object.prototype.hasOwnProperty.call(channelJson, '_originalChannelNumber');
+        const originalNumber = hasOriginalNumber
+            ? channelNumber(channelJson._originalChannelNumber) : number;
+        let previousChannel = null;
+        if (this.onDemandService != null && (!options || options.ignoreOnDemand !== true)) {
+            const existing = await this.getChannel(options && options.allowRenumber ? originalNumber : number);
+            previousChannel = existing == null ? null : JSON.parse(JSON.stringify(existing));
+        }
         let channel = cleanUpChannel(channelJson);
+        delete channel._originalChannelNumber;
         let ignoreOnDemand = true;
         if (
             (this.onDemandService != null)
@@ -23,7 +50,7 @@ class ChannelService extends events.EventEmitter {
             ( (typeof(options) === 'undefined') || (options.ignoreOnDemand !== true) )
         ) {
             ignoreOnDemand = false;
-            this.onDemandService.fixupChannelBeforeSave( channel );
+            this.onDemandService.fixupChannelBeforeSave( channel, previousChannel );
         }
         channelCache.saveChannelConfig( number, channel);
         await this.channelDB.saveChannel( number, channel );
@@ -32,6 +59,7 @@ class ChannelService extends events.EventEmitter {
     }
 
     async deleteChannel(number) {
+        number = channelNumber(number);
         await this.channelDB.deleteChannel( number );
         this.emit('channel-update', { channelNumber: number,  channel: null} );
 
