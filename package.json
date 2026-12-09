@@ -13,11 +13,12 @@
     "package": "sh ./make_dist.sh",
     "clean": "del-cli --force ./bin ./dist ./.dizquetv ./web/public/bundle.js",
     "test:browser": "node tests/browser-behavior.js",
-    "test:migration": "node --test tests/migration-155-roundtrip.js",
+    "test:migration": "node --test tests/migration-155-roundtrip.js && npm run test:scale",
     "test:scale": "node tests/vue-schedule-large-preservation.js",
     "test:container": "node tests/docker-playback.js",
     "test:package": "node tests/packaging.js",
-    "test:package:all": "PACKAGING_TEST_ALL=1 node tests/packaging.js"
+    "test:package:all": "PACKAGING_TEST_ALL=1 node tests/packaging.js",
+    "test:dependencies": "npm audit --audit-level=info"
   },
   "author": "vexorian",
   "license": "Zlib",

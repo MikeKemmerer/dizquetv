@@ -28,7 +28,7 @@ Release notes: [1.6.0](https://github.com/vexorian/dizquetv/releases/tag/1.6.0) 
 - Removed the direct `uuid` dependency and use the existing `random-js` UUID v4 implementation with its `nodeCrypto` engine. A UUID 11.1.1 trial built successfully but its optional-chaining syntax failed in the Node 12 packaged executable; the replacement preserves cryptographically secure random UUIDs without that incompatibility.
 - Updated `JSONStream` from 1.0.5 to 1.3.5 and `express-rate-limit` from 5.5.1 to 6.7.0. The latter is the last 6.x release line declaring Node 12.9 compatibility; newer versions require at least Node 14. These changes do not modernize the remaining legacy dependencies or resolve the outstanding npm advisories.
 - Uploaded and cached images are served with `nosniff` and a sandboxed Content Security Policy. Raster uploads continue to display inline; non-raster uploads, including SVG, are served as downloads. Cached responses are inline only for recognized raster content types; other types, including SVG, are downloads. This is a deliberate compatibility change for active content and applies to previously stored files too; it does not prevent server-side image-cache requests.
-- A Node 24 read-only CI workflow was prepared but could not be pushed: the GitHub App rejected the branch update because it lacks `workflows` permission. No workflow files or existing publication triggers were changed. Add CI after repository authorization permits workflow updates.
+- The owner added a Node 24 read-only PR validation workflow after earlier workflow updates were blocked by permissions. Existing publication triggers were not changed.
 
 ### Development dependency follow-up
 
@@ -53,7 +53,7 @@ Release notes: [1.6.0](https://github.com/vexorian/dizquetv/releases/tag/1.6.0) 
 | Discovery and legacy packages | AngularJS 1.8.3, `ng-i18next`, `node-ssdp` 4.0.1, i18next 20.6.1, Nexe 3.3.7 | AngularJS was removed; `node-ssdp` 6.0.0 removes vulnerable `ip` and requires Node >=22.12.0. Nexe was removed |
 | Development/build dependencies | Babel 7, Browserify 16, Watchify 3, old commitlint and CLI tools | Babel 8, esbuild, current commitlint/CLI tools and a lockfile v3. Nexe and Browserify/Watchify were removed along with their advisory chains |
 | Build lockfile | None; `package-lock.json` was ignored | npm lockfile v3 tracked and used with `npm ci` in default/NVIDIA Docker builds and the binary builder. Dependency resolution is reproducible for these builds; this does not establish that every artifact or platform is supported |
-| GitHub Actions | Existing build/publish workflows use older action versions and publish on their existing triggers | Unchanged: this GitHub App lacks `workflows` permission, so the proposed read-only PR/push verification workflow could not be included. Existing publish workflows were not modified; image publication was not run |
+| GitHub Actions | Existing build/publish workflows use older action versions and publish on their existing triggers | The owner added a read-only PR validation workflow; existing publish workflows were not modified and image publication was not run |
 
 The npm manifest and lockfile are therefore **not fully modernized**. The application now requires Node >=22.12.0, and legacy standalone binaries cannot run the upgraded dependencies. Action upgrades, further Vue migration verification, and testing on all archive/GPU platforms remain required. These are deliberately not represented as complete.
 
@@ -109,6 +109,7 @@ They do not require production credentials or services.
   The editor handoff is mocked. A separate real time-slot service check uses
   all 40,000 inputs and verifies a deterministic one-day result of 719 episodes;
   it does not generate all 40,000 or establish full-size DOM performance.
+  `npm run test:migration` also invokes this scale test for CI.
 - `npm run test:container` — passed a local Docker build and network-isolated
   application startup. Generated picture and audio were streamed through
   `/stream` and `/video`, decoded and checked, including FFmpeg process cleanup
@@ -121,14 +122,17 @@ They do not require production credentials or services.
 - `npm ci --no-audit --no-fund`, `npm test`, `npm run build`, `npm run compile`,
   and `npm audit --audit-level=info` — passed; the audit reported zero
   vulnerabilities at this run. Clean audit output does not establish security.
+  `npm run test:dependencies` runs the full audit at the `info` threshold: the
+  reviewed exception baseline is empty, so every advisory fails the check and
+  npm reports all findings. Registry and audit errors also fail; no advisory is
+  suppressed. Any future exception requires an explicit reviewed baseline.
 
-`docs/pr-validation.workflow.txt` is a **non-executable proposal**, not an
-active workflow. It defines the requested read-only, non-publishing jobs and
-fails on any npm audit finding (there are no approved exceptions). Workflow
-write permission remains unavailable; repository owners must authorize and
-install the reviewed workflow and verify successful job names on `main`.
-The existing release workflow still refers to obsolete Nexe filenames and must
-not be treated as a verified release path.
+The owner committed `.github/workflows/pr-validation.yml` with six non-publishing
+PR checks and a separately dispatched all-platform packaging job.
+`docs/pr-validation.workflow.txt` is the earlier non-executable proposal, not
+the active workflow. Successful checks on `main` are not yet established. The
+existing release workflow still refers to obsolete Nexe filenames and must not
+be treated as a verified release path.
 
 Initial state:
 
@@ -156,7 +160,7 @@ Standalone replacement investigation: a temporary `@yao-pkg/pkg` 6.26.3 Linux x6
 
 The frontend entrypoint now mounts the Vue 3 shell for all eight routes. AngularJS and its npm integrations are no longer runtime dependencies; unused Angular controllers, directives, extensions, templates, views, Vue bridge, and API service dependency-injection wrappers have been removed. Schedule parity characterization is retained as explicit fixtures, and the Vue shell and API tests use the framework-independent client factories. Third-party attribution for removed extensions is recorded below. Standalone archives replace Nexe; their cross-platform runtime compatibility remains to be verified. Synthetic browser tests exercised navigation, channel and collection editing, settings, mocked Plex import, and schedule generation; they do not establish exhaustive feature parity or production compatibility. On-demand behavior, Plex authentication, playback, packaged binaries, and real data migrations still require verification. The remaining security findings above are not fixed by the Vue transition.
 
-The full dependency audit reports zero vulnerabilities after removing the affected build-tool chains. No CI audit gate could be added because the GitHub App lacks workflow-update permission. The existing binary-release workflow still expects obsolete Nexe filenames and must be updated before publishing the new archives.
+The full dependency audit reports zero vulnerabilities after removing the affected build-tool chains. The owner-added CI workflow includes a dependency gate. The existing binary-release workflow still expects obsolete Nexe filenames and must be updated before publishing the new archives.
 
 ### Retired frontend attribution
 
