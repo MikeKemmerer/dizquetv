@@ -486,8 +486,11 @@ function run() {
             button.props.onClick()
             await nextTick()
         }
-        const field = label => {
-            const parent = findElement(nightRoot, node => node.type === 'label' &&
+        const field = (label, group) => {
+            const scope = group ? findElement(nightRoot, node => node.props &&
+                node.props.role === 'group' && node.props['aria-label'] === group) : nightRoot
+            assert(scope, `missing group ${group}`)
+            const parent = findElement(scope, node => node.type === 'label' &&
                 (node.children || []).some(child => child.type === 'span' &&
                     (child.children || []).some(text => text.text === label)))
             assert(parent, `missing field ${label}`)
@@ -526,11 +529,11 @@ function run() {
         await nextTick()
         assert.strictEqual(countText(helpText['Block Shuffle']), 0)
         assert.strictEqual(findButton(nightRoot, 'Channel at Night').props.disabled, true)
-        field('Restrict start hour:').props.onInput({ target: { value: '3' } })
-        field('Restrict end hour:').props.onInput({ target: { value: '4' } })
-        field('Night redirect start hour:').props.onChange({ target: { value: '22' } })
-        field('Night redirect end hour:').props.onChange({ target: { value: '6' } })
-        field('Night redirect target:').props.onChange({ target: { value: '9' } })
+        field('Start hour', 'Restrict Hours').props.onInput({ target: { value: '3' } })
+        field('End hour', 'Restrict Hours').props.onInput({ target: { value: '4' } })
+        field('Start', 'Channel at Night').props.onChange({ target: { value: '22' } })
+        field('End', 'Channel at Night').props.onChange({ target: { value: '6' } })
+        field('Target channel', 'Channel at Night').props.onChange({ target: { value: '9' } })
         await nextTick()
         assert.strictEqual(findButton(nightRoot, 'Channel at Night').props.disabled, false)
         await nightClick('Channel at Night')
