@@ -319,6 +319,8 @@ async function run() {
         }), true, 'Expanded editor overflows the phone viewport')
         const cancel = phoneEditor.getByRole('button', { name: 'Cancel', exact: true })
         await cancel.focus()
+        await page.keyboard.press('Tab')
+        await page.keyboard.press('Shift+Tab')
         assert.equal(await cancel.evaluate(element =>
             element === document.activeElement && getComputedStyle(element).outlineStyle !== 'none'), true)
         const cancelBox = await cancel.boundingBox()
