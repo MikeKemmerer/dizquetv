@@ -90,6 +90,75 @@ The application still exposes its API, configuration, streaming, and Plex-manage
 
 ## Verification
 
+### Follow-up to the eight PR review findings
+
+This follow-up was run on 2026-12-09. It supersedes earlier preliminary
+statements in this audit where the results below differ.
+
+1. **Docker context and image contents:** `Dockerfile:7-22`,
+   `Dockerfile-nvidia:7-22`, and `.dockerignore:1-131` use explicit source
+   staging and a deny-by-default context. `tests/docker-playback.js:15-19,37-53`
+   seeds only synthetic `.env`, backup/config, and stray-file sentinels;
+   `tests/docker-playback.js:138-194` checks the build stage, final filesystem,
+   and every exported image layer. `npm run test:container` passed locally on
+   Docker 28.0.4, including startup, generated-media playback, restart, and
+   cleanup. The same check first failed on GitHub Docker 29.4.2 because its
+   image-save manifest did not match the test's assumed layout; the corrected
+   parser and fixtures now cover Docker-save and OCI manifests. Docker 29 itself
+   has not yet been rerun with the correction.
+2. **Multipart memory bounds:** `src/api.js:369-403` places the route limiter
+   before `src/services/parse-image-upload.js:8-114`; the parser allows one
+   25 MiB image, one file, bounded fields/parts, streams to a unique temporary
+   file, and removes rejected partials. `tests/regression.js:86-226` exercises
+   a valid upload, duplicate files, extra fields, an oversized file, and
+   temporary-file cleanup against a loopback HTTP server.
+   `npm test` passed.
+3. **Plex timeline rejection:** `src/plexTranscoder.js:433-451` catches the
+   rejected Axios promise and logs no credential-bearing URL. The synthetic
+   rejection regression in `tests/regression.js:551-571` awaits the rejected
+   request, asserts that `updatePlex()` resolves `false`, advances its local
+   progress once, and never logs the synthetic Plex token. `npm test` passed.
+4. **Plex transport credential sanitization:** `src/plex.js:56-76` replaces
+   rejected Axios errors with a new sanitized error. The local fake-request
+   regression in `tests/regression.js:531-549` verifies status failure and
+   confirms captured logs exclude the synthetic token. `npm test` passed.
+5. **Node engine range:** `package.json:68-70` and `README.md:56-58` require
+   Node `^22.18.0 || >=24.11.0`. `npm exec --yes --package=node@22.18.0 -- bash
+   -c 'node --version && npm ci --engine-strict --no-audit --no-fund'` passed
+   at Node 22.18.0; CI's `npm ci` also passed on Node 24.22.3. No claim is made
+   for Node 22.12.0, which is outside the supported engine range.
+6. **Atomic image cache:** `src/services/cache-image-service.js:87-126` writes
+   to a unique temporary path and renames only after successful streaming.
+   `tests/regression.js:518-529` interrupts a synthetic download, checks that
+   neither final nor temporary files remain, and confirms a subsequent retry
+   writes the full image and metadata. `npm test` passed.
+7. **Legacy channel IDs:** `src/services/channel-service.js:4-13` accepts
+   nonnegative safe integers without the former 9999 ceiling. The
+   `tests/vue-channel-ondemand.js:28-39,65-80` regression accepts deletion of
+   ID 10000 and rejects unsafe integers and path-like identifiers. `npm test`
+   passed.
+8. **Active on-demand renumbering:** `src/services/on-demand-service.js:116-157`
+   snapshots the current program position and saves the renumbered destination
+   paused, rather than relying on viewer callbacks keyed by the deleted source
+   number. `tests/vue-channel-ondemand.js:123-168` fixes time, verifies the
+   five-minute played offset, deletes the old ID and sends a stop callback,
+   then reuses the old ID and sends a delayed callback. It verifies the reused
+   number resolves to the current channel and neither callback changes the
+   paused destination. `npm test` passed. This checks the service behavior with
+   synthetic callbacks, not simultaneous live playback during channel edits.
+
+Docker archive parsing is covered by `node tests/docker-image-archive.js`:
+fixtures exercise Docker-save `manifest.json`, nested OCI `index.json` with
+multiple image manifests, and malformed, empty-index, and empty-layer-list
+rejection. It also asserts every fixture layer is visited; `npm test` and
+`npm run test:container` run these fixtures. On the locally available Docker
+28.0.4, the corrected container integration passed. GitHub run
+48233632822 attempt 2 passed `ci-build-test`, `ci-browser`, `ci-migration`,
+`ci-package`, and `ci-dependencies`; `ci-container` failed on Docker 29.4.2
+before layer scanning. The owner will rerun the workflow after this follow-up.
+The Docker 29 archive is not available in this environment, so that runner
+version remains an explicit verification gap.
+
 ### PR validation follow-up
 
 The following opt-in commands complement `npm test`; they use synthetic data.

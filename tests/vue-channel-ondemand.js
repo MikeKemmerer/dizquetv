@@ -155,6 +155,17 @@ async function run() {
     }
     assert.deepStrictEqual(stored.get(2), destinationAfterSave,
         'a disconnect callback for the removed source cannot advance the paused destination')
+    stored.set(1, {
+        ...copy(activeOriginal),
+        name: 'Synthetic replacement reusing channel number 1',
+        startTime: '2024-01-02T12:04:00.000Z',
+    })
+    cache.clear()
+    await onDemand.registerChannelStopped(1, new Date('2024-01-02T12:06:00.000Z').getTime(), true)
+    assert.strictEqual(stored.get(1).onDemand.paused, true,
+        'the reused channel number resolves to the currently stored channel')
+    assert.deepStrictEqual(stored.get(2), destinationAfterSave,
+        'a delayed stop callback for a reused source number cannot change the renumbered destination')
 
     onDemand.setActiveChannelService({ isActive: () => false })
     stored.set(1, copy(activeOriginal))

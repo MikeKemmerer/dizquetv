@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const dockerImageArchive = require('./docker-image-archive');
 
 const root = path.resolve(__dirname, '..');
 const owner = `dizquetv-validation-${crypto.randomUUID()}`;
@@ -126,6 +127,7 @@ async function noTranscoders() {
 }
 
 async function main() {
+    dockerImageArchive.runTests();
     const available = docker(['info', '--format', '{{.ServerVersion}}'], 15000, false);
     if (available.error || available.status !== 0) {
         console.log(`BLOCKED: Docker unavailable: ${available.error || available.stderr.trim()}`);
@@ -157,34 +159,14 @@ async function main() {
 
         const imageArchive = path.join(context, 'image.tar');
         docker(['image', 'save', '-o', imageArchive, image], 120000);
-        const archiveFile = (name) => {
-            const result = spawnSync('tar', ['-xOf', imageArchive, name], {
-                encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024,
-            });
-            return result.status === 0 ? result.stdout : undefined;
-        };
-        let layers;
-        const ociIndex = archiveFile('index.json');
-        if (ociIndex) {
-            const descriptor = JSON.parse(ociIndex).manifests[0];
-            const imageManifest = JSON.parse(archiveFile(`blobs/sha256/${descriptor.digest.slice('sha256:'.length)}`));
-            layers = imageManifest.layers.map(layer => ({
-                path: `blobs/sha256/${layer.digest.slice('sha256:'.length)}`,
-                mediaType: layer.mediaType,
-            }));
-        } else {
-            const dockerManifest = JSON.parse(archiveFile('manifest.json'))[0];
-            layers = dockerManifest.Layers.map(layer => ({path: layer, mediaType: ''}));
-        }
-        assert.ok(layers.length > 0, 'Expected distributable Docker image layers');
-        for (const layer of layers) {
-            const unpack = layer.mediaType.endsWith('+gzip')
-                ? 'gzip -dc | tar -tf -'
-                : layer.mediaType.endsWith('+zstd')
-                    ? 'zstd -dc | tar -tf -'
-                    : 'tar -tf -';
+        const inspectedLayerCount = dockerImageArchive.inspectImageArchive(imageArchive, layer => {
+            const compression = /(\+|\.)(gzip|zstd)$/.exec(layer.mediaType);
+            const decompress = compression
+                ? (compression[2] === 'gzip' ? 'gzip -dc' : 'zstd -dc')
+                : 'cat';
             const listing = spawnSync('bash', ['-o', 'pipefail', '-c',
-                `tar -xOf "$1" "$2" | ${unpack}`, 'bash', imageArchive, layer.path], {
+                `tar -xOf "$1" "$2" | ${decompress} | tar -tf -`,
+                'bash', imageArchive, layer.path], {
                 encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024,
             });
             assert.strictEqual(listing.status, 0, `Unable to inspect image layer ${layer.path}: ${listing.stderr}`);
@@ -192,7 +174,8 @@ async function main() {
                 assert.ok(!listing.stdout.split('\n').some(name => name === marker || name.endsWith(`/${marker}`)),
                     `Distributable layer ${layer.path} contains ${marker}`);
             }
-        }
+        });
+        assert.ok(inspectedLayerCount > 0, 'Expected distributable Docker image layers');
         console.log('PASS: synthetic private inputs are absent from every distributable image layer.');
         docker(['create', '--name', owner, '--label', label, '--network', 'none',
             '--cpus', '2', '--memory', '1g', '--pids-limit', '128',
