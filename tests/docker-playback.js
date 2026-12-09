@@ -209,6 +209,62 @@ async function main() {
             '-t', '4', '/validation/media/tone.wav');
         console.log('PASS: generated synthetic video/audio, ffprobe and full CPU decode.');
 
+        const tlsKey = path.join(context, 'synthetic-tls.key');
+        const tlsCert = path.join(context, 'synthetic-tls.crt');
+        const certificate = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048',
+            '-nodes', '-days', '1', '-keyout', tlsKey, '-out', tlsCert,
+            '-subj', '/CN=Isolated synthetic validation',
+            '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'], {
+            encoding: 'utf8', timeout: 15000,
+        });
+        assert.strictEqual(certificate.status, 0,
+            `Unable to generate ephemeral HTTPS fixture: ${certificate.error || certificate.stderr}`);
+        docker(['cp', tlsKey, `${owner}:/validation/media/https.key`]);
+        docker(['cp', tlsCert, `${owner}:/validation/media/https.crt`]);
+        docker(['exec', '-d', owner, '/usr/local/bin/node', '-e', `
+            const fs = require('fs');
+            require('https').createServer({
+                key: fs.readFileSync('/validation/media/https.key'),
+                cert: fs.readFileSync('/validation/media/https.crt'),
+            }, (req, res) => {
+                res.setHeader('Content-Type', 'video/mp2t');
+                fs.createReadStream('/validation/media/generated.ts').pipe(res);
+            }).listen(8443, '127.0.0.1');
+        `]);
+        node(`
+            (async () => {
+                const net = require('net');
+                for (let attempt = 0; attempt < 50; attempt++) {
+                    if (await new Promise(resolve => {
+                        const socket = net.connect(8443, '127.0.0.1');
+                        socket.on('connect', () => { socket.destroy(); resolve(true); });
+                        socket.on('error', () => resolve(false));
+                    })) return;
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                }
+                throw Error('Isolated HTTPS fixture did not start');
+            })().catch(error => { console.error(error); process.exitCode = 1; });
+        `);
+        const httpsArgs = ['ffmpeg', '-hide_banner', '-nostdin', '-v', 'error',
+            '-tls_verify', '1', '-i', 'https://127.0.0.1:8443/media.ts',
+            '-t', '3', '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-'];
+        const untrusted = docker(['exec', owner, ...httpsArgs], 15000, false);
+        assert.notStrictEqual(untrusted.status, 0, 'Untrusted HTTPS media must be rejected');
+        assert.match(untrusted.stderr, /certificate verify failed|self.signed certificate|unable to get local issuer/i);
+        node(`
+            const fs = require('fs');
+            const file = process.env.SSL_CERT_FILE;
+            const original = fs.readFileSync(file, 'utf8');
+            if (!original.includes('-----BEGIN CERTIFICATE-----')) throw Error('Public CA bundle is missing');
+            fs.writeFileSync('/validation/media/original-ca.crt', original);
+            fs.appendFileSync(file, '\\n' + fs.readFileSync('/validation/media/https.crt', 'utf8'));
+        `);
+        exec(httpsArgs);
+        node(`
+            require('fs').copyFileSync('/validation/media/original-ca.crt', process.env.SSL_CERT_FILE);
+        `);
+        console.log('PASS: packaged public CA trust supports verified HTTPS media; untrusted certificates are rejected.');
+
         const settings = api('/api/ffmpeg-settings');
         api('/api/ffmpeg-settings', 'PUT', {
             ...settings, threads: 1, targetResolution: '320x180',

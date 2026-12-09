@@ -7,7 +7,7 @@ on:
         description: Existing application version with v prefix, such as v2.0.0-beta.1
         required: true
         type: string
-        default: v2.0.0-beta.2
+        default: v2.0.0-beta.3
       publish-registry:
         description: Also publish to GHCR (requires package write authorization)
         type: boolean

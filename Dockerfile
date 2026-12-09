@@ -1,4 +1,5 @@
 FROM node:24.23.0-bookworm-slim AS node-runtime
+RUN node -e "require('fs').writeFileSync('/tmp/ca-certificates.crt', require('tls').rootCertificates.join('\n') + '\n')"
 
 FROM node:24.23.0-bookworm-slim AS build
 WORKDIR /home/node/app
@@ -12,9 +13,11 @@ COPY web ./web
 RUN npm run build && npm prune --omit=dev --no-audit --no-fund
 
 FROM jrottenberg/ffmpeg:9.0.2-ubuntu2404
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 EXPOSE 8000
 WORKDIR /home/node/app
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-runtime /tmp/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /home/node/app/node_modules ./node_modules
 COPY --from=build /home/node/app/index.js ./index.js
 COPY --from=build /home/node/app/src ./src
