@@ -279,7 +279,7 @@ async function run() {
                     return { width: rect.width, height: rect.height, name: button.getAttribute('aria-label') }
                 }))
             assert(controls.every(button => button.width >= 24 && button.height >= 24 && button.name))
-            const scroller = page.getByRole('region', { name: 'Guide', exact: true })
+            const scroller = page.getByRole('region', { name: 'Tv Guide', exact: true })
             assert.equal(await scroller.getAttribute('tabindex'), '0')
             if (viewport.width < 768) {
                 const marker = page.locator('.tv-guide-now')
@@ -356,7 +356,9 @@ async function run() {
                     const rect = element.getBoundingClientRect()
                     return rect.width >= 48 && rect.height >= 48
                 })), true, 'Guide touch targets are too small')
-            const play = phone.getByRole('button', { name: 'Attempt to play channel 7 - Synthetic Edited', exact: true })
+            const play = phone.getByRole('button', {
+                name: 'Attempt to play channel: 7 - Synthetic Edited in local media player', exact: true
+            })
             assert.equal(await play.isVisible(), true, 'Touch playback requires hovering')
             assert.equal(await play.getAttribute('href'), '/media-player/7.m3u')
         } finally {
