@@ -316,8 +316,10 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
         }
         let fillers = await fillerDB.getFillersFromChannel(brandChannel);
         try {
-            let lineup = helperFuncs.createLineup(programPlayTimeDB, prog, brandChannel, fillers, isFirst)
+            const decision = prog.program.isOffline && channelService.recordFillerDecision ? {} : undefined;
+            let lineup = helperFuncs.createLineup(programPlayTimeDB, prog, brandChannel, fillers, isFirst, decision)
             lineupItem = lineup.shift();
+            if (decision?.outcome) channelService.recordFillerDecision(brandChannel, decision);
         } catch (err) {
             console.log("Error when attempting to pick video: " +err.stack);
             lineupItem = {

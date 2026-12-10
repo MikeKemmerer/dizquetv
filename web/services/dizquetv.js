@@ -28,6 +28,7 @@ function createClient(request, defer) {
         removeDeletedChannelRecovery: id => $http.delete(`/api/channel-recovery/${encodeURIComponent(id)}`).then(d => d.data),
         getVersionUpdates: refresh => $http.get(`/api/version/updates${refresh ? '?refresh=1' : ''}`).then(d => d.data),
         getChannelEditor: number => $http.get(`/api/channel-editor/${number}`).then(d => d.data),
+        getFillerDecision: number => $http.get(`/api/channel-editor/${encodeURIComponent(number)}/filler-decision`).then(d => d.data),
         saveChannelEditor: (channel, expected, sourceEdits) => $http({
             method: 'PUT', url: '/api/channel-editor', data: toJson({ channel, expected, sourceEdits }),
             headers: { 'Content-Type': 'application/json; charset=utf-8' },

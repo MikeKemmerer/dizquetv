@@ -27,6 +27,33 @@ class ChannelService extends events.EventEmitter {
         this.channelDB = channelDB;
         this.onDemandService = null;
         this.recovery = channelDB.folder ? new ChannelRecovery(channelDB, options) : null;
+        this.fillerDecisions = new Map();
+    }
+
+    recordFillerDecision(channel, decision) {
+        if (!this.recovery || !decision.outcome) return;
+        const key = `${channel.number}:${this.recovery.channelId(channel)}`;
+        const last = this.fillerDecisions.get(key);
+        if (last && last.at > decision.at) return;
+        this.fillerDecisions.delete(key);
+        this.fillerDecisions.set(key, decision);
+        if (this.fillerDecisions.size > 128) {
+            this.fillerDecisions.delete(this.fillerDecisions.keys().next().value);
+        }
+    }
+
+    clearFillerDecision(number) {
+        for (const key of this.fillerDecisions.keys()) {
+            if (key.startsWith(`${number}:`)) this.fillerDecisions.delete(key);
+        }
+    }
+
+    async getFillerDecision(number) {
+        number = channelNumber(number);
+        const channel = await this.getChannel(number);
+        if (!channel || !this.recovery) return null;
+        const id = this.recovery.channelId(channel);
+        return { id, instance: this.recovery.instance, decision: this.fillerDecisions.get(`${number}:${id}`) ?? null };
     }
 
     setOnDemandService(onDemandService) {
@@ -117,7 +144,11 @@ class ChannelService extends events.EventEmitter {
                 ...configuration,
             });
         } else await this.channelDB.saveChannel( number, channel );
-        if (options && options.atomicRenumber && originalNumber !== number) channelCache.clear();
+        if (options && options.atomicRenumber && originalNumber !== number) {
+            this.clearFillerDecision(originalNumber);
+            this.clearFillerDecision(number);
+            channelCache.clear();
+        }
         channelCache.saveChannelConfig( number, channel);
 
         this.emit('channel-update', { channelNumber: number,  channel: channel, ignoreOnDemand: ignoreOnDemand} );
@@ -135,6 +166,7 @@ class ChannelService extends events.EventEmitter {
         number = channelNumber(number);
         if (this.recovery) await this.recovery.commit(number, null, { expected: options && options.expected });
         else await this.channelDB.deleteChannel( number );
+        this.clearFillerDecision(number);
         this.emit('channel-update', { channelNumber: number,  channel: null} );
 
         channelCache.clear();

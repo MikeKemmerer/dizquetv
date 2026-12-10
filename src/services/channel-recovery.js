@@ -84,10 +84,14 @@ class ChannelRecovery {
         return result;
     }
 
+    channelId(channel) {
+        return channel._channelId || digest([this.instance, channel.number]);
+    }
+
     identity(channel) {
         if (!channel) return { id: null, revision: null };
         return {
-            id: channel._channelId || digest([this.instance, channel.number]),
+            id: this.channelId(channel),
             revision: channel._revision || digest(channel),
         };
     }

@@ -853,6 +853,27 @@ div.programming-programs div.list-group-item {
 .channel-version-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-gap); margin-block: var(--ui-space); }
 .channel-version-row span { flex: 1 1 16rem; overflow-wrap: anywhere; }
 .channel-edit-dialog :focus-visible { outline: 2px solid oklch(45% .18 255); outline-offset: 2px; }
+.filler-decision {
+  margin-block-start: var(--ui-section);
+  overflow-wrap: anywhere;
+}
+.filler-decision summary {
+  min-block-size: var(--ui-control-size);
+  padding-block: var(--ui-gap);
+  cursor: pointer;
+}
+.filler-decision summary:focus-visible {
+  outline: 2px solid var(--ui-action);
+  outline-offset: 2px;
+}
+.filler-decision dl > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--ui-compact-space) var(--ui-gap);
+  border-block-start: 1px solid oklch(85% .01 250);
+  padding-block: var(--ui-gap);
+}
+.filler-decision dd { margin: 0; }
 .source-editor {
   color: oklch(28% .015 250);
   overflow-wrap: anywhere;
