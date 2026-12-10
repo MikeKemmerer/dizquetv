@@ -71,6 +71,34 @@ async function checkVersion(mount) {
     assert(find(failureRoot, (item) => item.props.role === 'alert'))
     assert.equal(find(failureRoot, (item) => item.props.class === 'loader'), null)
     destroyFailure()
+
+    const refreshRoot = node('root')
+    let finishInstalled
+    const slowInstalled = new Promise(resolve => { finishInstalled = resolve })
+    let installedCalls = 0
+    const refreshes = []
+    const destroyRefresh = mount({
+        getVersion: async () => ++installedCalls === 1 ? {} : slowInstalled,
+        getVersionUpdates: async refresh => {
+            refreshes.push(refresh)
+            return { rows: [], checkedAt: 0 }
+        },
+    }, refreshRoot)
+    const flush = async () => { await new Promise(resolve => setImmediate(resolve)); await vue.nextTick() }
+    await flush()
+    const button = find(refreshRoot, item => item.type === 'button')
+    assert.equal(button.text, 'Check now')
+    button.props.onClick()
+    await flush()
+    assert.equal(button.props['aria-disabled'], 'true', 'A slow installed-version lookup left refresh available')
+    assert(!button.props.disabled, 'A pending refresh must remain keyboard focusable')
+    button.props.onClick()
+    assert.deepEqual(refreshes, [false, true])
+    assert.equal(installedCalls, 2)
+    finishInstalled({})
+    await flush()
+    assert.equal(button.text, 'Check now')
+    destroyRefresh()
 }
 
 async function run() {

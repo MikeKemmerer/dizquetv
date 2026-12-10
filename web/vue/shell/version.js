@@ -15,10 +15,14 @@ module.exports = {
         const updates = ref(null)
         const checkError = ref('')
         const checking = ref(false)
+        const loadingInstalled = ref(false)
         async function loadInstalled() {
+            if (loadingInstalled.value) return
+            loadingInstalled.value = true
             installError.value = ''
             try { installed.value = await props.dizquetv.getVersion() }
             catch (_) { installError.value = 'Installed versions could not be loaded. Try checking again.' }
+            finally { loadingInstalled.value = false }
         }
         async function check(refresh = false) {
             if (checking.value || !props.dizquetv.getVersionUpdates) return
@@ -68,8 +72,13 @@ module.exports = {
             return h('div', { class: 'container version-route' }, [
                 h('div', { class: 'page-heading' }, [
                     h('h1', 'Version Info'),
-                    h('button', { type: 'button', class: 'btn btn-outline-secondary', disabled: checking.value,
-                        onClick: () => { loadInstalled(); check(true) } }, checking.value ? 'Checking...' : 'Check now'),
+                    h('button', { type: 'button', class: 'btn btn-outline-secondary',
+                        'aria-disabled': checking.value || loadingInstalled.value ? 'true' : undefined,
+                        onClick: () => {
+                            if (checking.value || loadingInstalled.value) return
+                            loadInstalled()
+                            check(true)
+                        } }, checking.value || loadingInstalled.value ? 'Checking...' : 'Check now'),
                 ]),
                 h('p', { role: 'status' }, updates.value
                     ? `Last checked: ${new Date(updates.value.checkedAt).toLocaleString()}${updates.value.limited ? '. Checks are shared; wait a minute before refreshing again.' : ''}`

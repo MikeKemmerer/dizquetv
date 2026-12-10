@@ -786,7 +786,7 @@ div.programming-programs div.list-group-item {
 .version-attention { font-weight: 600; color: oklch(40% .09 70); }
 .version-route button { min-block-size: var(--ui-control-size); }
 .version-route .btn-outline-secondary { color: inherit; background: white; }
-.version-route .btn-outline-secondary:not(:disabled):hover { background: oklch(97% .005 250); }
+.version-route .btn-outline-secondary:not([aria-disabled="true"]):hover { background: oklch(97% .005 250); }
 .version-route a, .channel-recovery-toolbar .btn-link { color: var(--ui-action); }
 :is(.version-route, .channel-recovery-toolbar, .channel-edit-dialog) .text-danger { color: var(--ui-danger) !important; }
 .channel-edit-dialog .btn-primary { background: var(--ui-action); border-color: var(--ui-action); }
