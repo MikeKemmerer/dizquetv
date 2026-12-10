@@ -188,12 +188,17 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
             isBetween = false;
         }
 
+        if (!isLoading && !isBetween && programmingService.prepareChannel) {
+            channel = await programmingService.prepareChannel(t0, channel);
+            if (!channel) { res.status(404).send("Channel doesn't exist"); return; }
+        }
 
 
 
         // Get video lineup (array of video urls with calculated start times and durations.)
 
       let prog = null;
+      let lineupItem = null;
       let brandChannel = channel;
       let redirectChannels = [];
       let upperBounds = [];
@@ -220,7 +225,9 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
             start: 0,
         };
       } else {
-        lineupItem = channelCache.getCurrentLineupItem( channel.number, t0);
+        lineupItem = channelCache.getCurrentLineupItem( channel.number, t0, {
+            exactBoundaries: Boolean(channel._sourceAutomation && channel._sourceAutomation.enabled),
+        });
       }
       if (lineupItem != null) {
           redirectChannels = lineupItem.redirectChannels;
@@ -250,6 +257,7 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
 
             let newChannelNumber= prog.program.channel;
             let newChannel = await channelService.getChannel(newChannelNumber);
+            if (newChannel && programmingService.prepareChannel) newChannel = await programmingService.prepareChannel(t0, newChannel);
 
             if (newChannel == null) {
                 let err = Error("Invalid redirect to a channel that doesn't exist");
@@ -265,7 +273,9 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
                 continue;
             }
             brandChannel = newChannel;
-            lineupItem = channelCache.getCurrentLineupItem( newChannel.number, t0);
+            lineupItem = channelCache.getCurrentLineupItem( newChannel.number, t0, {
+                exactBoundaries: Boolean(newChannel._sourceAutomation && newChannel._sourceAutomation.enabled),
+            });
             if (lineupItem != null) {
                 lineupItem = JSON.parse( JSON.stringify(lineupItem)) ;
                 break;
@@ -290,7 +300,8 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
                 duration: t,
                 isOffline : true,
             };
-        } else if ( allowSkip && (prog.program.isOffline && prog.program.duration - prog.timeElapsed <= constants.SLACK + 1) ) {
+        } else if ( allowSkip && !(channel._sourceAutomation && channel._sourceAutomation.enabled) &&
+            (prog.program.isOffline && prog.program.duration - prog.timeElapsed <= constants.SLACK + 1) ) {
             //it's pointless to show the offline screen for such a short time, might as well
             //skip to the next program
             let dt = prog.program.duration - prog.timeElapsed;
@@ -477,9 +488,16 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
         //res.write(playerObj.data);
 
 
-        stream.on("end", () => {
+        stream.on("end", async (outcome) => {
             let t2 = (new Date()).getTime();
             console.log("Played video for: " + (t2 - t1) + " ms");
+            try {
+                if (!stopped && programmingService.finishPlayback && playerContext.lineupItem._sourceRef) {
+                    await programmingService.finishPlayback(brandChannel.number, lineupItem, outcome);
+                }
+            } catch (error) {
+                console.error("Source playback completion could not be saved.");
+            }
             stop();
         });
         res.on("close", () => {

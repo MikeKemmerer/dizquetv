@@ -853,6 +853,70 @@ div.programming-programs div.list-group-item {
 .channel-version-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-gap); margin-block: var(--ui-space); }
 .channel-version-row span { flex: 1 1 16rem; overflow-wrap: anywhere; }
 .channel-edit-dialog :focus-visible { outline: 2px solid oklch(45% .18 255); outline-offset: 2px; }
+.source-editor {
+  color: oklch(28% .015 250);
+  overflow-wrap: anywhere;
+}
+.channel-editor-dialog:has(.source-editor) .modal-header {
+  max-block-size: 30dvh;
+  overflow: auto;
+}
+.source-editor h2 { font-size: 1.25rem; font-weight: 600; margin-block-end: var(--ui-space); }
+.source-editor h3 { font-size: 1.125rem; font-weight: 600; margin: 0 0 var(--ui-gap); }
+.source-editor p { max-inline-size: 75ch; margin-block: var(--ui-gap) var(--ui-space); }
+.source-editor .source-muted { color: oklch(45% .015 250); }
+.source-status { min-block-size: 1.5em; }
+.source-error { color: var(--ui-danger); }
+.source-list { padding: 0; list-style: none; }
+.source-list > li { padding-block: var(--ui-section); border-block-end: 1px solid oklch(85% .01 250); }
+.source-fields, .source-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: var(--ui-space);
+  margin-block: var(--ui-space);
+}
+.source-field { display: grid; align-content: start; gap: var(--ui-tight-gap); min-inline-size: 0; }
+.source-field label { margin: 0; font-weight: 600; }
+.source-field :is(input, select) {
+  inline-size: 100%; max-inline-size: 100%; min-inline-size: 0;
+  min-block-size: var(--ui-control-size);
+  font: inherit; border: 1px solid oklch(57% .015 250); border-radius: .25rem;
+  padding: var(--ui-tight-gap) var(--ui-gap);
+}
+.source-editor .btn {
+  min-block-size: var(--ui-control-size); min-inline-size: var(--ui-control-size);
+  color: inherit; border-color: oklch(57% .015 250); background: white; white-space: normal;
+}
+.source-editor .btn:not(:disabled):hover { background: oklch(97% .005 250); }
+.source-editor :focus-visible, .library-follow:focus-visible { outline: 2px solid var(--ui-action); outline-offset: 2px; }
+.source-editor [aria-invalid="true"] { border-color: var(--ui-danger); }
+.source-editor fieldset { margin-block: var(--ui-section); min-inline-size: 0; padding: 0; }
+.source-editor legend { font-size: 1rem; font-weight: 600; }
+.source-choice { display: flex; gap: var(--ui-gap); align-items: center; }
+.source-choice input { flex: none; inline-size: 1.5rem; block-size: 1.5rem; accent-color: var(--ui-action); }
+.source-choice label { margin: 0; padding-block: var(--ui-gap); }
+.source-facts dt { font-weight: 400; color: oklch(45% .015 250); }
+.source-facts dd { font-variant-numeric: tabular-nums; margin: var(--ui-tight-gap) 0 0; }
+.source-boundary { margin-block-start: var(--ui-section); padding-inline-start: var(--ui-space); border-inline-start: .25rem solid var(--ui-action); }
+.library-follows { margin-block: var(--ui-space); overflow-wrap: anywhere; }
+.library-follow { margin: var(--ui-tight-gap); white-space: normal; color: var(--ui-action); }
+.plex-library-dialog {
+  border: 0; padding: 0; margin: 0;
+  inline-size: 100%; block-size: 100%; max-inline-size: none; max-block-size: none;
+  background: transparent;
+}
+.plex-library-dialog[open] { display: block; }
+.plex-library-dialog .modal-title { font-size: 1.25rem; }
+.plex-library-dialog::backdrop { background: oklch(0% 0 none / .5); overflow: hidden; overscroll-behavior: contain; }
+.plex-library-dialog:modal { overscroll-behavior: contain; }
+.source-editor [aria-disabled="true"] { opacity: .65; cursor: wait; }
+@media (pointer: coarse) {
+  .source-editor .source-choice, .library-follow { min-block-size: 3rem; }
+  .source-choice label { flex: 1; min-block-size: 3rem; display: flex; align-items: center; }
+  .source-editor .source-choice { column-gap: var(--ui-gap); }
+}
 @media (max-width: 40rem) {
   .channel-edit-comparison { grid-template-columns: 1fr; }
+  .channel-editor-dialog:has(.source-editor) .modal-header { max-block-size: 20dvh; }
+  .channel-editor-dialog:has(.source-editor) .channel-recovery-toolbar { max-block-size: 15dvh; }
 }

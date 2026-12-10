@@ -128,11 +128,13 @@ async function discovery() {
     }
 }
 
-function loadIndex(autoDiscovery, ssdp) {
+function loadIndex(autoDiscovery, ssdp, source = {}) {
     const handlers = {};
+    const dependencies = {};
     const errors = [];
-    let listen;
-    const app = {use() {}, get() {}, listen(port, callback) { listen = callback; }};
+    const exits = [], middleware = [];
+    let listen, runtime, runtimeInputs, apiArgs, programming, programmingArgs, videoArgs;
+    const app = {use(...args) { middleware.push(...args); }, get() {}, listen(port, callback) { listen = callback; }};
     const expressMock = Object.assign(() => app, {static: () => () => {}});
     const services = class {
         on() {}
@@ -157,23 +159,42 @@ function loadIndex(autoDiscovery, ssdp) {
         'i18next-http-middleware/cjs': {handle: () => () => {}},
         './src/services/configure-server-i18n': () => {},
         './src/services/uploaded-image-static': Object.assign(() => () => {}, {cached: () => () => {}}),
-        './src/api': {router: () => () => {}},
+        './src/api': {router: (...args) => { apiArgs = args; return () => {}; }},
+        './src/dao/plex-server-db': class { getSourceConnection(id) { return { _id: id }; } },
+        './src/services/source-runtime': {SourceRuntime: class {
+            constructor(inputs) {
+                runtimeInputs = inputs;
+                runtime = this;
+                this.followedSources = {};
+                this.generations = {};
+                this.accepting = true;
+                this.started = false;
+                this.starts = 0;
+            }
+            async start() { this.starts++; if (source.start) await source.start(); this.started = true; }
+            async stop() { this.accepting = false; if (source.stop) await source.stop(); this.started = false; }
+        }},
+        './src/services/programming-service': class {
+            constructor(...args) { programming = this; programmingArgs = args; }
+        },
         './src/database-migration': {initDB() {}},
-        './src/video': {router: () => () => {}, shutdown: async () => {}},
+        './src/video': {router: (...args) => { videoArgs = args; return () => {}; }, shutdown: async () => {}},
         './src/hdhr': () => ({router: () => {}, ssdp}),
         './src/xmltv': {shutdown: async () => {}},
         './src/constants': {VERSION_NAME: 'test'},
-        'node-graceful-shutdown': {onShutdown: (name, deps, fn) => { handlers[name] = fn; }}
+        'node-graceful-shutdown': {onShutdown: (name, deps, fn) => { handlers[name] = fn; dependencies[name] = deps; }}
     };
     const context = {
         require: name => modules[name] || services,
-        process: {version: process.version, argv: [], env: {PORT: '8123', DATABASE: '.'}},
+        process: {version: process.version, argv: [], env: {PORT: '8123', DATABASE: '.'}, exit: code => exits.push(code)},
         __dirname: path.resolve(__dirname, '..'),
         console: {log() {}, error: (...args) => errors.push(args)},
         setTimeout() {}, setInterval() {}, clearInterval() {}
     };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../index.js'), 'utf8'), context, {filename: 'index.js'});
-    return {listen: () => listen(), shutdown: handlers.hdhr, errors};
+    return {listen: () => listen(), shutdown: handlers.hdhr, errors, exits,
+        runtime, runtimeInputs, apiArgs, programming, programmingArgs, videoArgs, handlers, dependencies,
+        admission: middleware.find(value => typeof value === 'function' && value.length === 3)};
 }
 
 function deferred() {
@@ -230,10 +251,63 @@ async function lifecycle() {
     await Promise.resolve();
 }
 
+async function sourceLifecycle() {
+    const started = deferred(), stopped = deferred();
+    const app = loadIndex(false, {}, { start: () => started.promise, stop: () => stopped.promise });
+    assert.strictEqual(app.runtime.starts, 0, 'Construction started source discovery');
+    assert.strictEqual(app.apiArgs[1], app.runtimeInputs.channelService);
+    assert.strictEqual(app.apiArgs[9].followedSources, app.runtime.followedSources);
+    assert.strictEqual(app.apiArgs[9].generations, app.runtime.generations);
+    assert.strictEqual(app.programmingArgs[0], app.runtimeInputs.onDemandService);
+    assert.strictEqual(app.programmingArgs[1], app.runtime.generations);
+    assert.strictEqual(app.videoArgs[3], app.programming);
+    assert.strictEqual(app.apiArgs[9].plexServerDB.getSourceConnection('saved-profile')._id, 'saved-profile');
+    assert.strictEqual(app.runtimeInputs.resolveConnection('saved-profile')._id, 'saved-profile');
+    const response = { headers: {}, status(code) { this.code = code; return this; },
+        set(value) { Object.assign(this.headers, value); return this; }, json(value) { this.value = value; } };
+    let admitted = 0;
+    app.admission({}, response, () => admitted++);
+    assert.strictEqual(response.code, 503);
+    assert.strictEqual(response.value.error, 'SOURCE_RUNTIME_NOT_READY');
+    assert.strictEqual(response.headers['Cache-Control'], 'no-store');
+    assert.strictEqual(response.headers['Retry-After'], '5');
+    app.listen();
+    assert.strictEqual(app.runtime.starts, 1);
+    started.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    app.admission({}, response, () => admitted++);
+    assert.strictEqual(admitted, 1);
+    let finished = false;
+    const closing = app.handlers['source-runtime']().then(() => { finished = true; });
+    app.admission({}, response, () => admitted++);
+    assert.strictEqual(admitted, 1);
+    assert.strictEqual(response.value.error, 'SOURCE_RUNTIME_STOPPING');
+    await Promise.resolve();
+    assert.strictEqual(finished, false);
+    stopped.resolve();
+    await closing;
+    assert.deepStrictEqual(Array.from(app.dependencies['active-channels']), ['source-runtime']);
+    assert.deepStrictEqual(Array.from(app.dependencies['xmltv-writer']), ['source-runtime', 'active-channels']);
+    app.listen();
+    assert.strictEqual(app.runtime.starts, 1, 'Late HTTP readiness restarted a stopped runtime');
+
+    const drain = deferred();
+    const failure = new Error('Synthetic recovery failure');
+    const failed = loadIndex(false, {}, { start: () => Promise.reject(failure), stop: () => drain.promise });
+    failed.listen();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.strictEqual(failed.errors[0][1], failure);
+    assert.deepStrictEqual(failed.exits, [], 'Startup exited before source work drained');
+    drain.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepStrictEqual(failed.exits, [1]);
+}
+
 (async () => {
     await discovery();
     await lifecycle();
-    console.log('HDHR discovery compatibility tests passed');
+    await sourceLifecycle();
+    console.log('HDHR discovery compatibility and application source lifecycle tests passed');
 })().catch(err => {
     console.error(err);
     process.exitCode = 1;

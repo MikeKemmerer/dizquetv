@@ -130,6 +130,395 @@ npm run build
 npm start
 ```
 
+### Optional followed Plex sources
+
+Application startup shares one followed-source service and generation coordinator
+between the source API, editor Save, playback and bounded background worker.
+Saving an explicit Follow opts that channel into hands-free updates; there is no
+additional enable requirement or routine refresh approval. Ordinary Add once and
+channels without saved Follows remain manual. Startup does not implicitly Follow
+libraries, discover Plex servers or select a different authorized profile.
+
+Discovery verifies complete bounded Plex pagination and appends canonical media
+references to each source's queue, never directly to programming. Queues and
+import ledgers live together in server-owned `_followedSources` channel
+metadata, using the existing durable recovery transaction. Legacy/editor/runtime
+saves cannot roll them back. Renumbering retains identity; number reuse does not
+inherit subscriptions. Deleted-channel recovery retains the latest ledger
+instead of reimporting items from an old programming snapshot. Discovery does
+not flush active playback caches, emit playback updates or advance an on-demand
+playhead.
+
+Connections use the saved connection record ID, a non-secret authorization grant
+ID and the verified Plex machine identity, not server display names. Changing
+the URI/token invalidates the grant; authorization loss pauses that source until
+explicitly resumed on the same connection. Network/partial-scan failures retain
+the queue and last-success time. Raw provider errors and token-bearing artwork
+are not persisted. Legacy programming uses its existing server name only when
+matching already-scheduled items during the first successful import.
+
+Current engineering guards: two concurrent scans, 200 items per page, 1,000
+requests and 60 seconds per scan, 16 MiB of provider responses, and 50,000 scanned
+entries. Each channel permits up to 32 sources, 50,000 total imported identities
+and 16 MiB of source state, within the existing channel/recovery byte budgets.
+Limits fail without partially advancing a queue or ledger; entries are not
+silently evicted. Playlist occurrence IDs preserve intentional repeats, while
+sources retain independent ledgers. Rekeys are new identities; there is no
+title-based reconciliation. A response without pagination proof is rejected,
+not treated as an empty library.
+
+`node tests/followed-sources.js` covers mocked provider failures/pagination, a
+real loopback HTTP request, durable restart, authorization/revision races,
+playback preservation, bounded storage and a synthetic 50,000-entry import.
+It does not establish private Plex-server compatibility or a working recipe
+scheduler. Recipe planning and guarded activation are separate service modules.
+
+### Pure recipe planning (not activated)
+
+`source-recipe-planner` is a deterministic candidate generator, not a background
+scheduler. Inputs include a captured recipe/source snapshot, an explicit
+start/end, channel/instance revisions and actually-aired consumption cursors.
+Output contains timed canonical media references, Flex windows, input
+fingerprints and **reserved** cursors. Do not persist reserved cursors as aired
+merely because a candidate was generated, reviewed or abandoned. No method in
+this module writes a channel, resolves credentials or advances playback.
+
+The version-one kernel supports source/episode/shuffle ordering, seasons and
+specials, round-robin/weighted mixing, daily local-time or weighted random
+windows, duration padding and Flex. Complete programs must fit a window; spare
+time becomes ordinary Flex, leaving existing filler/fallback playback policy
+intact. This internal contract is not a migration or replacement of the
+existing time/random scheduling tools and their configuration options.
+
+New unaired queue entries take priority over repeating the eligible source
+catalog. Repeat is the default recipe direction; a rule may explicitly use Flex
+instead. Discovery stores existing-import metadata once alongside queue entries
+and a catalog of identity references, so repeating already-imported content
+does not require another full metadata copy. Actual aired state and planned
+reservations remain distinct.
+
+`broadcast-calendar` uses the configured IANA timezone and real calendar dates.
+Nonexistent DST slots are skipped; ambiguous repeated slots select the first
+occurrence only. Broadcast boundaries also handle skipped midnights/dates.
+Paused on-demand programming waits without advancing its offset; after resume
+and the approved day boundary, the saved program must finish before replacement.
+Boundary calculations are lower bounds: activation must still revalidate real
+playback readers, their slack/alignment and runtime progress.
+
+Generation is capped at 32 sources, 50,000 input entries, 40,000 output entries,
+15 elapsed days and 16 MiB input/output. A separate bounded work counter prevents
+tiny empty random windows from looping indefinitely; generation yields and
+supports cancellation. `node tests/source-recipe-planner.js` covers deterministic
+previews, stale fingerprints, reservation isolation, exhaustion, mixing,
+time/random windows, 23/25-hour and half-hour transitions, skipped dates, real
+on-demand resume behavior, limits and a 10,000-program synthetic recipe.
+The generation coordinator below uses this kernel for background preparation and
+playback handoff; the Sources/Recipe editor saves its explicit configuration.
+
+### Durable generation and playback handoff
+
+`source-generations` stores a server-owned recipe, one pending generation, one
+active generation and separate aired cursors in `_sourceAutomation`. Ordinary
+editor, legacy and runtime payloads cannot replace this state. Staging persists
+the approved calendar boundary before asynchronous work; retries, recipe edits
+and restarts cannot postpone it to the following day. Pending reservations do
+not change active programs, on-demand offsets, configuration revisions or aired
+cursors. Stale source, recipe, configuration, playhead or airing snapshots are
+rejected and regenerated automatically, without recurring operator approval.
+
+Playable media is hydrated using the same explicitly authorized connection and
+verified machine identity. Changed duration, unsupported multipart media,
+authorization failures and incomplete metadata retain the old programming.
+Persisted programs contain no token-bearing artwork or connection credentials.
+Playback selects followed media by connection record and authorization grant,
+never a similarly named server. Legacy media retains its existing lookup.
+
+Optional reader integration protects cached stream tails and uses exact
+boundaries only for enabled automation. On-demand resume is durably serialized,
+including saved offsets, leading Flex and modulo alignment. A late handoff
+starts its newly generated first item at the actual activation time, rather
+than skipping unaired items by reusing an old anchor. Activation journals the
+programs and generation together, preserves other channel settings, and sends
+the guide an update that existing video readers explicitly ignore; it does not
+kill their players.
+
+On-demand consumption requires a successful full requested media tail.
+Loading screens, decoder/error fallback, clipped fragments and client close
+cannot consume queue items. Generation/entry acknowledgments are durable and
+idempotent across viewers; successful playback is not inferred from a generic
+end event. Deleted-channel recovery captures the latest runtime-only aired
+state, even when opening an older programming snapshot.
+
+The coordinator allows two preparations, two metadata workers per preparation,
+1,000 unique media resolutions, a 60-second hydration deadline, a shared 16 MiB
+response budget and a 1 MiB per-response cap. Automation state is capped at
+16 MiB, additionally subject to existing channel/recovery guards. The internal
+planning horizon is three calendar days by default, configurable from one to
+seven. Budget failures retain programs and aired state; a small durable
+needs-regeneration marker may remain. No ledger is silently pruned.
+
+`node tests/source-generations.js` exercises real channel storage, programming
+selection, lineup/cache behavior and the actual video route with synthetic
+players. It covers near-end slack, delayed handoff, concurrent readers, paused
+resume, stale manual/runtime/airing races, authorization, renumber/deletion,
+storage limits and restart roll-forward. Player lifecycle tests distinguish a
+successful stream from decoder fallback; provider tests also hydrate through
+real loopback Axios HTTP. These do not establish private-media decoding.
+
+### Scheduled airing clock and finite catch-up
+
+Scheduled channels use elapsed committed broadcast time, not viewer completion.
+Fully elapsed saved entries advance even with no viewers; a viewer's decoder
+failure cannot rewind the shared linear-TV timeline. On-demand channels retain
+successful-completion accounting and never advance while paused.
+
+The confirmed restart policy is **advance through saved programming only, then
+continue with the next unaired item**. Catch-up visits at most the saved
+generation's 40,000 entries, including Flex/mixing checkpoints. It never invents
+programming for missing days, skips extra queued episodes or reconsumes a cyclic
+array after the finite horizon. Duplicate/restarted/backward clock samples are
+idempotent. Runtime progress is committed without configuration revision/history
+churn or notifications that interrupt playback.
+
+Clock accounting verifies the committed timeline before consuming entries.
+Normal edits settle the old saved timeline before changing it; reordering or
+changing actual media detaches clock ownership without disabling following.
+Renaming/renumbering and legitimate on-demand rotations retain ownership.
+Deletion captures the latest clock state for recovery.
+
+Playback leases retain overlapping readers' longest tails per generation entry.
+A new short fragment or the next program cannot erase an older protected tail.
+Expired uncached readers receive bounded temporary Flex while an existing tail
+finishes or regeneration retries. Temporary holds do not overwrite saved
+programming, and the video reader cannot skip Flex by advancing the clock into
+the future on automated channels. Manual channels keep their legacy behavior.
+
+`SourceGenerations.tick(number, now)` is an explicit-clock worker entry point:
+it accounts for scheduled progress and prepares/activates due programming but
+does not resume a paused on-demand channel. A concurrent viewer's resume request
+is processed separately rather than swallowed by worker deduplication. Future
+candidates invalidated only by ordinary clock progress can wait until their
+protected boundary before regeneration, avoiding repeated metadata fetches.
+
+`node tests/source-airing-clock.js` covers no-viewer progress, partial entries,
+restart and long outages, repeats, source/storage failures, overlapping tails,
+manual edits, renumber/deletion, paused resume, concurrent worker/viewer calls,
+the actual video Flex reader, 23/25-hour slot days and saved mixing checkpoints.
+A synthetic 10,000-entry catch-up checks bounded work without private media.
+
+### Bounded background ownership
+
+`SourceBackgroundWorker` supplies the application-owned service lifecycle.
+Construction does nothing; `start()` owns a self-paced timer,
+`poll()` performs a bounded inventory pass, `runOnce()` also drains its jobs,
+and `stop()` clears the timer and drains outstanding work before releasing
+ownership. There is one in-process owner per channel-directory path. This is
+not distributed locking; the existing single-process database rule still applies.
+
+Independent discovery and generation lanes each permit one job, leaving
+existing service capacity for interactive requests. A five-second wake examines
+at most 128 directory entries / 16 channel files and starts at most four jobs.
+It retains no unbounded task queue or complete channel inventory. Directory
+iteration rotates fairly, and a 128-entry stat-validated metadata cache avoids
+reloading unchanged large manual channels. More channels or slow storage may
+delay a wake; playback still revalidates the authoritative state.
+
+Discovery defaults to daily checks and honors each source's configured cadence.
+Missed intervals coalesce to one scan. Attempt/result metadata and bounded retry
+timing are saved with the source ledger; failures back off from one minute to
+one hour. Rejected imports can save sanitized attempt/retry metadata but never
+partially save queue/catalog/ledger changes. Check now bypasses background timing.
+Explicit pause and lost authorization stop scans; explicit resume checks again.
+Failed scans never delete queued content.
+
+Generation uses `tick`, never the viewer-resume path. Its separate runtime retry
+metadata survives restarts, including failures reported in a resolved tick.
+Clock checkpoints remain eligible during generation backoff. Changed saved
+configuration invalidates an old retry fingerprint; paused on-demand stays
+frozen, and disabled recipes do not generate. If persistence itself fails, only
+a bounded in-memory fallback can defer retries; durable restart protection
+cannot be promised while disk writes fail.
+
+Late preparation reanchors before activation rather than counting Plex request
+latency as new airtime. Authorization-checked hydration can be reused only
+within that bounded handoff, with shared media/request-time/response budgets,
+never as a cross-refresh metadata cache.
+
+`node tests/source-background-worker.js` uses real channel services/storage,
+synthetic Plex responses and injected timers for cadence, restart/backoff,
+manual checks, pause/authentication, bounded fairness, idle-cache behavior,
+independent clock progress, paused on-demand and stop/drain ownership.
+
+### Shared startup and shutdown
+
+`SourceRuntime` waits for channel recovery initialization before starting one
+worker. The API and video reader use its same service instances and resolve
+connections by saved Plex record ID, reading the current authorization grant
+each time. A similarly named server is never substituted. Startup itself makes
+no media request for manual channels.
+
+The HTTP listener can become available before recovery finishes. Administrative
+and playback routes then return non-cacheable `503 SOURCE_RUNTIME_NOT_READY`
+with `Retry-After: 5`; static UI files remain available. Failed initialization
+drains source work and exits unsuccessfully rather than serving an apparently
+working but inactive scheduler.
+
+Shutdown refuses new administrative/playback requests, clears the worker timer
+and drains both worker jobs and admitted interactive source/generation work.
+Nested work may finish its existing operation, but cannot begin a new operation
+after draining. Admitted source writes finish before active-channel shutdown; the XMLTV
+writer closes afterward, with its refresh interval cleared. Provider requests
+retain their normal work/time bounds; a stalled filesystem cannot be given a
+guaranteed drain deadline. This is still single-process database ownership, not
+distributed coordination.
+
+`node tests/source-runtime.js` uses owned loopback Plex/API servers, durable
+channel storage and injected timers for shared discovery/planning/playback,
+manual isolation, paused on-demand, authorization loss, draining an interactive
+check, startup failure/ownership and restart preservation. The entrypoint cases
+in `tests/hdhr-discovery.js` verify shared service wiring, readiness refusal,
+shutdown ordering and failed startup. These are synthetic local checks, not
+protected archive/container/release CI or private-media playback verification.
+
+### Revision-checked source APIs
+
+The existing API router accepts explicitly injected `followedSources` and
+`generations` services for integration. It does not construct them or start a
+worker. Normal startup injects the shared runtime. Embedders omitting those
+services receive `503 SOURCE_API_DISABLED` without changes.
+They use the existing administrative API's access boundary, not a new
+authentication system.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/channel-sources/:number` | Compact saved source/recipe/status snapshot |
+| POST | `/api/channel-sources/:number` | Explicit Follow, with `source` configuration |
+| PUT | `/api/channel-sources/:number/:sourceId/pause` | Explicit `paused: true` or `false` |
+| POST | `/api/channel-sources/:number/:sourceId/check` | Check now, ignoring background timing |
+| PUT | `/api/channel-sources/:number/recipe` | Save `recipe`, optionally `horizonDays` / `enabled` |
+
+Every mutation requires `expected: { id, revision, instance }` from the saved
+snapshot. A stale identity/revision returns 409 before provider work; checks
+revalidate again at service entry. Once a check starts, unrelated manual
+programming edits remain valid: discovery merges only its source state at the
+latest durable boundary. Source configuration/authorization changes, deletion
+or number reuse still reject obsolete results. Mutations return small
+acknowledgements; fetch the compact snapshot again before another conditional
+write. Do not silently rebase an unrelated editor draft onto that new revision.
+Separate Follow/recipe calls are separate durable operations, not one atomic
+multi-call save; clients must report/reconcile a partially saved workflow.
+
+Saving a recipe defaults to enabled and can precede initial source discovery.
+Actual generation still requires a complete initialized catalog. This permits
+one explicit Follow workflow to keep its chosen recipe during initial Plex
+unavailability, without a second mandatory opt-in or recurring approval.
+Explicit disabling retains the recipe/consumption history, and omitting the
+horizon retains its previous value. No Unfollow/removal endpoint is supplied.
+
+Status reads never scan Plex, resume on-demand, consume queues or activate a
+generation. They return per-source imported/queued/unaired/seeded/catalog counts,
+saved freshness/errors, recipe membership, in-flight check/preparation flags and
+thin active/pending/retry information. Unaired counts use that source's durable
+cursor before recipe filtering, not a prediction of which entries fit a slot.
+Runtime counts are saved checkpoints; `airedRevision` changes independently of
+the configuration revision. API instants are epoch milliseconds or null;
+unrepresentable far-future retry/cadence sentinels are null, not invalid dates.
+Root programs, queues, ledgers, candidates, media paths, provider URIs, tokens,
+machine identities and grant identifiers are not returned. Responses are
+non-cacheable.
+
+Mutation bodies are limited to 1 MiB, including when a parent JSON parser
+already ran. Unknown recipe/configuration fields are refused rather than
+persisted. Mutations are limited to 30 per minute per client IP; status reads
+are not counted. The underlying two-scan/two-preparation limits still apply.
+Busy work returns 429 with Retry-After; failures return sanitized codes rather
+than raw provider/storage messages. Use the existing deployment precautions:
+these endpoints do not make an untrusted-network administrative UI safe.
+
+`node tests/source-api.js` exercises real HTTP, durable services and synthetic
+providers: disabled startup, conditional writes and races, initial discovery
+and recipe consent, pause/resume, provider/authentication failures, simultaneous
+scan limits, request/rate bounds, compact 50,000-item status, saved programming
+preservation and scheduled/on-demand consumption summaries. It does not
+establish live Plex compatibility.
+
+### Sources and Recipe editor
+
+The existing channel editor includes Sources and Recipe tabs, alongside all
+original tabs and tools. Add (+) still copies media once. Follow source selects
+a show, collection, playlist or library from the explicitly chosen saved Plex
+connection. Selection and Done only stage local choices; Update Channel saves
+the channel, new Follows, explicit Pause/Resume choices and recipe together.
+Saving Follow is the automation opt-in, not a preliminary step before another
+enable or approval action. Initial channels still need valid programming,
+including an explicit Flex item if desired, as before.
+
+The recipe exposes the channel's IANA timezone, ordered/shuffled queues,
+season/special filters, source mixing/weights, daily or random slots,
+repeat-versus-Flex exhaustion, padding and a bounded preparation horizon.
+Existing filler/fallback settings supply Flex. Pausing sources or rebuilds is a
+draft change until Save. Existing saved sources cannot be destructively removed
+from this UI; removing an unsaved selection does not Unfollow a saved source.
+Display labels are bounded plain text, never connection identity.
+
+Undo/Redo and browser-local draft recovery include token-free Follow IDs,
+recipe choices and their original comparison base, not queues, grants or
+provider objects. Source status refresh retains the open draft and last known
+counts on failure. Check now immediately checks **only the saved source**;
+it never saves the open recipe or silently adopts a newer saved revision.
+A changed revision requires the existing explicit Compare latest flow before
+saving. Failed saves retain local edits.
+
+Opening an older saved version keeps the current editor's Source and Recipe
+choices; it does not display obsolete recipe settings that Save would ignore.
+Restoring a deleted channel can include explicit recipe/Pause edits in the same
+Save, using its latest retained source ledger and consumption rather than
+browser-supplied state. Invalid recovery edits leave the channel deleted.
+
+The editor uses the existing conditional `PUT /api/channel-editor` with an
+optional `sourceEdits` field:
+
+```json
+{
+  "add": [{ "id": "<stable client UUID>", "source": { "connectionId": "<saved record>", "kind": "show", "key": "42", "label": "Nightwatch" } }],
+  "pause": [{ "id": "<saved source UUID>", "paused": true }],
+  "recipe": {
+    "version": 1, "timeZone": "UTC", "seed": "nightwatch",
+    "mode": "continuous", "mix": "round-robin", "paddingMs": 0,
+    "sources": [{ "id": "<stable client UUID>", "order": "source", "exhausted": "repeat", "weight": 1 }]
+  },
+  "enabled": true,
+  "horizonDays": 3
+}
+```
+
+`add` and `pause` are required arrays when `sourceEdits` is present. Recipe and
+its associated enable/horizon settings are omitted for pause-only edits;
+additions require a valid recipe. The server validates current authorization
+and rechecks the expected channel/instance/revision **inside the same existing
+recovery lock**, then commits channel/programming/source/automation state in one
+recoverable journal, including renumbering. No Plex scan occurs during Save.
+The source edit payload is limited to 1 MiB and source-bearing saves to 30 per
+minute/client IP. Ordinary editor saves do not use that limiter. The independent
+source endpoints above remain separate operations.
+
+After an interrupted durable save, recovery may roll the whole operation
+forward even if the request returned an error. Repeating the stale request
+returns 409 rather than creating duplicate Follows; fetch/compare the saved
+state explicitly instead of blindly resubmitting. Without injected services,
+source-bearing saves return 503 without saving the channel separately; the UI
+states that automation is disabled and leaves ordinary editing/Add once usable.
+
+`tests/source-api.js` covers atomic saves, invalid-input rollback, paused
+on-demand preservation, renumbering, deleted-channel recipe edits and rollback,
+new-channel consent and injected-journal restart recovery.
+`npm run test:browser` includes the synthetic source workflow:
+selection/cancellation, Undo/Redo, token-free draft reload, failed-save retry,
+stale comparison after Check now, saved-version recipe preservation, retained
+counts, associated field errors,
+native library focus and responsive/coarse-pointer/enlarged-text controls.
+These browser checks do not establish non-Chromium support.
+
 ### Standalone archives
 
 The archive contains application source, built web assets, production

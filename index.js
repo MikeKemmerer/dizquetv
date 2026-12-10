@@ -17,6 +17,8 @@ const HDHR = require('./src/hdhr')
 const FileCacheService = require('./src/services/file-cache-service');
 const CacheImageService = require('./src/services/cache-image-service');
 const ChannelService = require("./src/services/channel-service");
+const PlexServerDB = require('./src/dao/plex-server-db');
+const { SourceRuntime } = require('./src/services/source-runtime');
 
 const xmltv = require('./src/xmltv')
 const Plex = require('./src/plex');
@@ -125,7 +127,13 @@ cacheImageService = new CacheImageService(db, fileCache);
 m3uService = new M3uService(fileCache, channelService)
 
 onDemandService = new OnDemandService(channelService);
-programmingService = new ProgrammingService(onDemandService);
+const plexServerDB = new PlexServerDB(channelService, fillerDB, customShowDB, db);
+const sourceRuntime = new SourceRuntime({
+    channelService, onDemandService, resolveConnection: id => plexServerDB.getSourceConnection(id),
+});
+const sourceServices = { followedSources: sourceRuntime.followedSources,
+    generations: sourceRuntime.generations, plexServerDB };
+programmingService = new ProgrammingService(onDemandService, sourceRuntime.generations);
 activeChannelService = new ActiveChannelService(onDemandService, channelService);
 
 eventService = new EventService();
@@ -274,7 +282,15 @@ app.use('/favicon.svg', express.static(
 app.use('/custom.css', express.static(path.join(process.env.DATABASE, 'custom.css')))
 
 // API Routers
-app.use(api.router(db, channelService, fillerDB, customShowDB, xmltvInterval, guideService, m3uService, eventService, ffmpegSettingsService))
+app.use((req, res, next) => {
+    if (shuttingDown || !sourceRuntime.accepting || !sourceRuntime.started) {
+        return res.status(503).set({ 'Retry-After': '5', 'Cache-Control': 'no-store' }).json({
+            error: shuttingDown || !sourceRuntime.accepting ? 'SOURCE_RUNTIME_STOPPING' : 'SOURCE_RUNTIME_NOT_READY',
+        });
+    }
+    next();
+});
+app.use(api.router(db, channelService, fillerDB, customShowDB, xmltvInterval, guideService, m3uService, eventService, ffmpegSettingsService, sourceServices))
 app.use('/api/cache/images', cacheImageService.apiRouters())
 app.use('/' + fontAwesome, express.static(path.join(process.env.DATABASE, fontAwesome)))
 app.use('/' + bootstrap, express.static(path.join(process.env.DATABASE, bootstrap)))
@@ -285,6 +301,12 @@ let hdhrStart = null
 let shuttingDown = false
 app.listen(process.env.PORT, () => {
     console.log(`HTTP server running on port: http://*:${process.env.PORT}`)
+    if (!shuttingDown) sourceRuntime.start().catch(async error => {
+        shuttingDown = true;
+        console.error('Unable to start followed-source runtime.', error);
+        try { await sourceRuntime.stop(); }
+        finally { process.exit(1); }
+    });
     let hdhrSettings = db['hdhr-settings'].find()[0]
     if (hdhrSettings.autoDiscovery === true && !shuttingDown) {
         hdhrStart = Promise.resolve().then(() => hdhr.ssdp.start()).then(() => true, (err) => {
@@ -397,10 +419,15 @@ onShutdown("log" , [],  async() => {
     console.log("Received exit signal, attempting graceful shutdonw...");
     await _wait(2000);
 });
-onShutdown("xmltv-writer" , [],  async() => {
+onShutdown("source-runtime", [], async() => {
+    shuttingDown = true;
+    await sourceRuntime.stop();
+});
+onShutdown("xmltv-writer" , ["source-runtime", "active-channels"],  async() => {
+    if (xmltvInterval.interval !== null) clearInterval(xmltvInterval.interval);
     await xmltv.shutdown();
 } );
-onShutdown("active-channels", [], async() => {
+onShutdown("active-channels", ["source-runtime"], async() => {
     await activeChannelService.shutdown();
 } );
 

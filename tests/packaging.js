@@ -63,7 +63,9 @@ async function start(args, extraEnv) {
             if (child.exitCode !== null) throw new Error(`Server exited: ${output}`);
             try {
                 const page = await request(port, '/');
-                if (page.status === 200) return { child, port, output: () => output };
+                if (page.status === 200 && (await request(port, '/api/channels')).status === 200) {
+                    return { child, port, output: () => output };
+                }
             } catch (_) { /* wait for startup */ }
             await new Promise(resolve => setTimeout(resolve, 200));
         }
@@ -175,6 +177,9 @@ Module._resolveFilename = function(...args) {
             assert(bundle.body.length > 10000);
             const api = await request(server.port, '/api/channels');
             assert.strictEqual(api.status, 200);
+            const sources = await request(server.port, '/api/channel-sources/7');
+            assert.strictEqual(sources.status, 404, 'Packaged source runtime was not connected');
+            assert.strictEqual(JSON.parse(sources.body).error, 'SOURCE_NOT_FOUND');
         } finally { await stop(server.child); }
         seedData(path.join(home, '.dizquetv'));
         server = await start([], {});

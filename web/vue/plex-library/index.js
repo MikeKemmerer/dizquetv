@@ -1,4 +1,5 @@
-const { h, ref, onMounted, onUnmounted, watch } = require('vue')
+const { h, ref, onMounted, onUnmounted, watch, nextTick, useId } = require('vue')
+const { followConfig } = require('../channel/source-editor')
 
 const playable = (item) => ['movie', 'episode', 'track'].includes(item.type)
 const clone = (item) => JSON.parse(JSON.stringify(item))
@@ -23,10 +24,12 @@ module.exports = {
         visible: { type: Boolean, default: false },
         height: { type: [Number, String], default: 300 },
         positionChoice: { type: Boolean, default: false },
+        allowFollow: { type: Boolean, default: false },
         limit: { type: Number, default: 1000000000 }
     },
     emits: ['update:visible', 'finish'],
     setup(props, { emit }) {
+        const dialog = ref(null), titleId = useId()
         const origins = ref([])
         const currentOrigin = ref(null)
         const libraries = ref([])
@@ -34,6 +37,7 @@ module.exports = {
         const noServers = ref(false)
         const displayImages = ref(false)
         const selection = ref([])
+        const follows = ref([])
         const errors = ref([])
         const error = ref('')
         const pending = ref(0)
@@ -126,6 +130,7 @@ module.exports = {
             dragItem = null
             dropIndex.value = null
             selection.value = []
+            follows.value = []
             error.value = ''
         }
 
@@ -133,16 +138,22 @@ module.exports = {
         watch(() => props.visible, (visible) => {
             if (visible) open()
             else {
+                if (dialog.value?.open) dialog.value.close()
                 sourceVersion++
                 initializing = false
                 if (sourceState === 'loading') sourceState = 'idle'
                 resetSession()
             }
         }, { flush: 'sync' })
+        const showDialog = () => nextTick(() => {
+            if (props.visible && dialog.value?.showModal && !dialog.value.open) dialog.value.showModal()
+        })
+        watch(() => props.visible, showDialog, { flush: 'post' })
 
         onMounted(() => {
             if (typeof window !== 'undefined') window.addEventListener('resize', scrollIfGlued)
             if (props.visible) open()
+            showDialog()
         })
         onUnmounted(() => {
             disposed = true
@@ -254,9 +265,11 @@ module.exports = {
                 return
             }
             const result = cancel ? [] : selection.value.slice()
+            const followed = cancel ? [] : follows.value.map(config => ({ ...config }))
             const position = cancel ? undefined : insertPoint.value
+            if (dialog.value?.open) dialog.value.close()
             resetSession()
-            emit('finish', result, position)
+            emit('finish', result, position, followed)
             emit('update:visible', false)
         }
 
@@ -302,6 +315,9 @@ module.exports = {
             const image = item.type === 'episode' ? item.episodeIcon : item.icon
             const rowStyle = isLibrary ? '' : leaf ? ' list-group-item-video' :
                 depth === 1 ? ' list-group-item-secondary' : ' list-group-item-dark'
+            const config = props.allowFollow && currentOrigin.value?.type === 'plex'
+                ? followConfig(item, currentOrigin.value.server, isLibrary) : null
+            const followed = config && follows.value.some(source => JSON.stringify(source) === JSON.stringify(config))
             return h('li', { class: 'list-group-item' + rowStyle, key: item.key }, [
                 h('div', { class: 'flex-container library-item-hover' + (isLibrary ? (displayImages.value ? ' w_images' : ' wo_images') : '') }, [
                     h('button', {
@@ -318,7 +334,12 @@ module.exports = {
                     canSelect ? h('button', {
                         type: 'button', class: 'btn btn-sm btn-link', 'aria-label': 'Add ' + item.title,
                         onClick: () => select(item, isLibrary)
-                    }, [h('span', { class: 'fa fa-plus-circle' })]) : null
+                    }, [h('span', { class: 'fa fa-plus-circle' })]) : null,
+                    config ? h('button', {
+                        type: 'button', class: 'btn btn-sm btn-outline-secondary library-follow',
+                        'aria-label': `Follow ${item.title}`, 'aria-disabled': followed ? 'true' : undefined,
+                        onClick: () => { if (!followed) follows.value.push(config) },
+                    }, followed ? 'Follow selected' : 'Follow source') : null,
                 ]),
                 item.collapse && item.nested ? h('ul', { class: 'list-group' }, item.nested.map((child) => row(child, depth + 1, false))) : null
             ])
@@ -328,11 +349,12 @@ module.exports = {
             if (!props.visible) return null
             const selectedStart = Math.max(0, selection.value.length - 10)
             const selected = selection.value.slice(selectedStart)
-            return h('div', { class: 'modal', role: 'dialog', 'aria-label': 'Library', style: { display: 'block', backgroundColor: 'rgba(0,0,0,.5)' } }, [
+            return h('dialog', { ref: dialog, class: 'modal plex-library-dialog', 'aria-labelledby': titleId,
+                onClose: () => { if (props.visible) finish(true) } }, [
                 h('div', { class: 'modal-dialog modal-dialog-scrollable modal-xl' }, [
                     h('div', { class: 'modal-content' }, [
                         h('div', { class: 'modal-header' }, [
-                            h('h5', { class: 'modal-title' }, 'Library'),
+                            h('h1', { id: titleId, class: 'modal-title' }, 'Library'),
                             !noServers.value ? h('label', { class: 'small', for: 'displayImages' }, [
                                 'Thumbnails ', h('input', { id: 'displayImages', type: 'checkbox', checked: displayImages.value, onChange: (e) => { displayImages.value = e.target.checked } })
                             ]) : null
@@ -342,7 +364,7 @@ module.exports = {
                         ]) : h('div', { class: 'modal-body' }, [
                             h('label', { for: 'source-selector' }, 'Source:'),
                             h('select', {
-                                id: 'source-selector', class: 'form-select form-select-sm custom-select', size: 2,
+                                id: 'source-selector', class: 'form-select form-select-sm custom-select', size: 2, autofocus: true,
                                 value: origins.value.indexOf(currentOrigin.value),
                                 onChange: (e) => refresh(origins.value[Number(e.target.value)])
                             }, origins.value.map((origin, index) => h('option', { value: index, key: index }, origin.name))),
@@ -356,6 +378,15 @@ module.exports = {
                                         h('button', { type: 'button', class: 'btn btn-sm btn-link', onClick: () => addCustomShow(show) }, `${show.name} (${show.count})`)
                                     ]))
                                     : libraries.value.map((item) => row(item, 0, true))),
+                            props.allowFollow ? h('section', { class: 'library-follows' }, [
+                                h('h6', 'Follow after channel Save'),
+                                h('p', 'Add (+) still copies once. Follow source keeps its own queue and opts into automatic future rebuilds after you save the channel.'),
+                                ...follows.value.map((config, index) => h('div', { class: 'action-group', key: JSON.stringify(config) }, [
+                                    h('span', `${config.label || `${config.kind} ${config.key}`} · connection ${config.connectionId}`),
+                                    h('button', { type: 'button', class: 'btn btn-sm btn-link',
+                                        onClick: () => follows.value.splice(index, 1) }, 'Remove follow selection'),
+                                ])),
+                            ]) : null,
                             h('hr'),
                             pending.value ? h('div', { class: 'loader', 'aria-label': 'Loading selection' }) : null,
                             h('h6', { style: { display: 'inline-block' } }, 'Selected Items'),

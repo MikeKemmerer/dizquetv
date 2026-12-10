@@ -15,6 +15,7 @@ const safeUploadName = require('./services/safe-upload-name');
 const parseImageUpload = require('./services/parse-image-upload');
 const rateLimit = require('express-rate-limit');
 const { UpdateChecker } = require('./services/update-checker');
+const { sourceRouter, editorConfiguration } = require('./services/source-api');
 
 function safeString(object) {
   let o = object;
@@ -28,11 +29,12 @@ function safeString(object) {
 }
 
 module.exports = { router: api }
-function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideService, _m3uService, eventService, ffmpegSettingsService ) {
+function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideService, _m3uService, eventService, ffmpegSettingsService, sourceServices = {} ) {
     let m3uService = _m3uService;
     const router = express.Router()
     const updateChecker = new UpdateChecker();
-    const plexServerDB = new PlexServerDB(channelService, fillerDB, customShowDB, db);
+    const plexServerDB = sourceServices.plexServerDB || new PlexServerDB(channelService, fillerDB, customShowDB, db);
+    router.use('/api/channel-sources', sourceRouter({ channelService, ...sourceServices }));
     const uploadRateLimit = rateLimit({
         windowMs: 60 * 1000,
         max: 30,
@@ -258,6 +260,14 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
       }
     })
     function recoveryError(res, error) {
+      if (/^(SOURCE|GENERATION|RECIPE)_/.test(error.code || '')) {
+        const status = ['SOURCE_API_DISABLED', 'SOURCE_RUNTIME_STOPPING'].includes(error.code) ? 503 :
+          error.code === 'SOURCE_NOT_FOUND' ? 404 :
+          /CONFLICT|STALE|ALREADY_FOLLOWED|NOT_READY/.test(error.code) ? 409 :
+          /AUTHORIZATION|CONNECTION_CHANGED/.test(error.code) ? 403 :
+          /LIMIT/.test(error.code) ? 413 : /INVALID|CALENDAR|REQUIRED/.test(error.code) ? 400 : 500;
+        return res.status(status).json({ error: status === 500 ? 'SOURCE_OPERATION_FAILED' : error.code });
+      }
       if (error.code === 'CHANNEL_CONFLICT') return res.status(409).json({ error: error.message });
       if (error.code === 'INVALID_CHANNEL_NUMBER') return res.status(400).json({ error: error.message });
       if (error.code === 'ENOENT') return res.status(404).json({ error: 'Channel not found' });
@@ -272,15 +282,21 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
         return res.json(snapshot);
       } catch (error) { return recoveryError(res, error); }
     });
-    router.put('/api/channel-editor', async (req, res) => {
+    const sourceEditorLimit = rateLimit({ windowMs: 60000, max: 30, standardHeaders: true, legacyHeaders: false,
+      message: { error: 'SOURCE_RATE_LIMITED' } });
+    router.put('/api/channel-editor', (req, res, next) => req.body?.sourceEdits === undefined
+      ? next() : sourceEditorLimit(req, res, next), async (req, res) => {
       try {
         if (!channelService.recovery) return res.sendStatus(503);
-        const { channel, expected } = req.body || {};
+        const { channel, expected, sourceEdits } = req.body || {};
         if (!channel || !expected || typeof expected.instance !== 'string' ||
             !Object.prototype.hasOwnProperty.call(expected, 'revision') ||
             !Object.prototype.hasOwnProperty.call(expected, 'id')) return res.sendStatus(400);
         const saved = await channelService.saveChannel(channel.number, channel, {
           allowRenumber: true, atomicRenumber: true, expected,
+          ...(sourceEdits !== undefined ? {
+            sourceConfiguration: editorConfiguration(channelService, sourceServices, sourceEdits, expected),
+          } : {}),
         });
         return res.json({ number: saved.number, id: saved._channelId, revision: saved._revision });
       } catch (error) { return recoveryError(res, error); }

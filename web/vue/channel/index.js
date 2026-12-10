@@ -3,6 +3,7 @@ const { ToolHelp, WatermarkPreview } = require('../channel-help')
 const { EditHistory } = require('./edit-history')
 const { openDraftStore, decodeDraft } = require('./draft-store')
 const EditDialog = require('./edit-dialog')
+const { SourceEditor, draftForChannel, stageFollow, editsForDraft } = require('./source-editor')
 
 const MAX_CHANNEL_NUMBER = 9999
 const MAX_PROGRAMS = 50000
@@ -43,7 +44,7 @@ const CHANNEL_CHILD_CONTRACT = Object.freeze({
         done: 'done(showIds | null)',
     },
     plexLibrary: {
-        props: ['plex', 'dizquetv', 'commonProgramTools', 'limit', 'height', 'visible', 'positionChoice'],
+        props: ['plex', 'dizquetv', 'commonProgramTools', 'limit', 'height', 'visible', 'positionChoice', 'allowFollow'],
         emits: ['finish'],
         finish: 'finish(programs, insertPoint)',
     },
@@ -151,6 +152,9 @@ function normalizeChannel(source, channels, baseUrl, now = new Date()) {
     const channel = isNew
         ? makeDefaultChannel(channels, baseUrl, now)
         : clone(source)
+    if (channel._followedSources || channel._sourceAutomation) channel._sourceEditor = draftForChannel(channel)
+    delete channel._followedSources
+    delete channel._sourceAutomation
     const missingFallback = !isNew && channel.fallback == null
     channel.programs = Array.isArray(channel.programs) ? channel.programs : []
     channel.fillerCollections = Array.isArray(channel.fillerCollections) ? channel.fillerCollections : []
@@ -306,6 +310,7 @@ function cyclicShufflePrograms(programs, getShowData, shuffle) {
 
 function channelForSave(channel, now = new Date()) {
     const result = clone(channel)
+    delete result._sourceEditor
     if (result.startTime instanceof Date) result.startTime = result.startTime.toJSON()
     result.fillerRepeatCooldown = Number(result.fillerRepeatCooldownMinutes) * MINUTE
     delete result.fillerRepeatCooldownMinutes
@@ -422,6 +427,10 @@ module.exports = {
         const baseUrl = `${protocol}://${host}`
         const initial = normalizeChannel(props.channel, props.channels, baseUrl)
         const channel = reactive(initial.channel)
+        const sourceSupported = Boolean(props.editorContext && props.dizquetv.getChannelSources)
+        if (sourceSupported && !channel._sourceEditor) channel._sourceEditor = draftForChannel(channel)
+        const sourceStatus = ref(null), sourceBusy = ref(false), sourceDisabled = ref(false)
+        const sourceMessage = ref(''), sourceAttempt = ref(0)
         const isNewChannel = ref(initial.isNew)
         const originalNumber = ref(initial.originalNumber)
         const tab = ref(initial.isNew ? 'basic' : 'programming')
@@ -526,6 +535,54 @@ module.exports = {
         const anchoredStartTime = channel.startTime.getTime()
         watch(() => channel.startTime, refreshDuration)
 
+        async function refreshSources() {
+            if (!sourceSupported || sourceBusy.value || disposed.value) return
+            sourceBusy.value = true
+            try {
+                const status = await props.dizquetv.getChannelSources(originalNumber.value ?? channel.number)
+                if (disposed.value) return
+                if (status.id !== props.editorContext.id || status.instance !== props.editorContext.instance) {
+                    sourceDisabled.value = true
+                    sourceMessage.value = 'This number belongs to a different saved channel. Export your draft and reopen it.'
+                    return
+                }
+                sourceStatus.value = status
+                sourceDisabled.value = false
+                const stale = status.revision !== props.editorContext.revision
+                if (stale) conflict.value = true
+                sourceMessage.value = stale
+                    ? 'A newer saved revision exists. Your draft is unchanged; use Compare latest saved version before saving.'
+                    : `Saved status retrieved ${new Date().toLocaleTimeString()}. Draft rules are unchanged.`
+            } catch (problem) {
+                if (disposed.value) return
+                const status = problem.status || problem.response?.status
+                const code = problem.data?.error || problem.response?.data?.error
+                sourceDisabled.value = status === 503 && code === 'SOURCE_API_DISABLED'
+                sourceMessage.value = sourceDisabled.value
+                    ? 'Source automation is not enabled on this server. Existing Add once and channel editing still work.'
+                    : status === 404 && !props.editorContext.id
+                        ? 'New channel: Follow and recipe choices save together with the channel.'
+                        : 'Unable to refresh saved status. Previously retrieved counts may be stale; your draft is retained.'
+            } finally { sourceBusy.value = false }
+        }
+        async function checkSource(id) {
+            if (sourceBusy.value || saving.value || sourceDisabled.value) return
+            sourceBusy.value = true
+            let result
+            try {
+                result = await props.dizquetv.checkChannelSource(originalNumber.value, id, {
+                    id: props.editorContext.id, revision: props.editorContext.revision, instance: props.editorContext.instance,
+                })
+            } catch (problem) {
+                if (!disposed.value) {
+                    if ((problem.status || problem.response?.status) === 409) conflict.value = true
+                    result = { failed: true }
+                }
+            } finally { sourceBusy.value = false }
+            if (disposed.value) return
+            await refreshSources()
+            sourceMessage.value = `${result?.failed ? 'Check failed. Saved queues and your draft are retained.' : `Check completed: ${result.added} new items queued.`} ${sourceMessage.value}`
+        }
         function recordEdit(label = 'Edit channel') {
             if (!editHistory || restoring || calculating) return
             const changed = editHistory.push(channel, label)
@@ -591,6 +648,7 @@ module.exports = {
             const before = editHistory.current
             restoring = true
             editHistory.restore(channel, state)
+            if (sourceSupported && !channel._sourceEditor) channel._sourceEditor = draftForChannel(props.channel || {})
             refreshDuration()
             editHistory.current = before
             restoring = false
@@ -684,6 +742,7 @@ module.exports = {
             try {
                 const saved = await props.dizquetv.getChannelVersion(props.editorContext.id, version.revision)
                 const normalized = normalizeChannel(saved, channelsForSelect, baseUrl).channel
+                if (sourceSupported) normalized._sourceEditor = draftForChannel(channel)
                 editDialog.value = { kind: 'preview', label: 'Open saved version as draft',
                     before: editHistory.capture(channel), after: editHistory.capture(normalized) }
             } catch (problem) { dialogFailure(`Unable to load saved version: ${problem.message}`) }
@@ -693,7 +752,9 @@ module.exports = {
             if (editDialog.value) editDialog.value.message = message
         }
         function exportDraft() {
-            const url = URL.createObjectURL(new Blob([JSON.stringify(channelForSave(channel), null, 2)], { type: 'application/json' }))
+            const exported = { ...channelForSave(channel),
+                ...(channel._sourceEditor ? { _sourceEditor: clone(channel._sourceEditor) } : {}) }
+            const url = URL.createObjectURL(new Blob([JSON.stringify(exported, null, 2)], { type: 'application/json' }))
             const link = document.createElement('a')
             link.href = url; link.download = `channel-${channel.number}-draft.json`; link.click()
             setTimeout(() => URL.revokeObjectURL(url), 1000)
@@ -810,12 +871,16 @@ module.exports = {
             channel.programs.splice(index, 1)
             refreshDuration()
         }
-        function importPrograms(programs, insertPoint = 'end') {
+        function importPrograms(programs, insertPoint = 'end', followed = []) {
             const imported = clone(Array.isArray(programs) ? programs.slice(0, libraryLimit.value) : [])
             imported.forEach(program => { delete program.commercials })
             if (insertPoint === 'start') channel.programs.unshift(...imported)
             else if (insertPoint === 'current') channel.programs.splice(currentStartIndex.value, 0, ...imported)
             else channel.programs.push(...imported)
+            if (sourceSupported && followed.length) {
+                for (const config of followed) stageFollow(channel._sourceEditor, config)
+                tab.value = 'sources'
+            }
             refreshDuration()
             libraryVisible.value = false
         }
@@ -1269,6 +1334,7 @@ module.exports = {
             return validateChannel(channel, channelsForSelect, isNewChannel.value, originalNumber.value)
         }
         async function finish(result, confirmed = false) {
+            if (saving.value || sourceBusy.value) return false
             if (result === undefined) {
                 if (!confirmed) recordEdit('Edit channel')
                 if (props.editorContext && dirty.value && !confirmed) {
@@ -1283,6 +1349,13 @@ module.exports = {
             error.value = validation
             if (validation.any) {
                 tab.value = validation.tab
+                return false
+            }
+            let sourceEdits
+            try { sourceEdits = editsForDraft(channel._sourceEditor) }
+            catch (problem) {
+                sourceAttempt.value++
+                tab.value = Object.keys(problem.errors || {}).some(key => key === 'sources' || key.startsWith('cadence-')) ? 'sources' : 'recipe'
                 return false
             }
             const saved = channelForSave(channel)
@@ -1322,7 +1395,7 @@ module.exports = {
             try {
                 saving.value = true
                 recordEdit('Edit channel')
-                await props.onDone(JSON.parse(json))
+                await props.onDone(JSON.parse(json), sourceEdits)
                 dirty.value = false
                 await clearDraft().catch(problem => {
                     console.error('Channel saved, but its local draft could not be removed.', problem)
@@ -1331,9 +1404,11 @@ module.exports = {
                 return true
             } catch (saveError) {
                 conflict.value = Boolean(saveError && (saveError.status === 409 || saveError.response && saveError.response.status === 409))
-                error.value = { any: true, tab: 'programming', programs: conflict.value
+                error.value = { any: true, tab: sourceEdits ? tab.value : 'programming', programs: conflict.value
                     ? 'A newer saved version exists. Your edits are retained; compare before saving.'
                     : 'Unable to save channel. Your edits are retained.' }
+                if (sourceEdits) sourceMessage.value = conflict.value ? error.value.programs :
+                    'Unable to save channel and source recipe. Your draft is retained. Retry with the same choices; no separate Follow save is required.'
                 if (props.editorContext) persistDraft().catch(() => {})
                 console.error(saveError)
                 return false
@@ -1901,6 +1976,7 @@ module.exports = {
                 child('plexLibrary', {
                     plex: props.plex, dizquetv: props.dizquetv, commonProgramTools: props.commonProgramTools,
                     limit: libraryLimit.value, height: 300, visible: libraryVisible.value, positionChoice: true,
+                    allowFollow: sourceSupported && !sourceDisabled.value,
                 }, { finish: importPrograms }),
                 child('plexLibrary', {
                     plex: props.plex, dizquetv: props.dizquetv, commonProgramTools: props.commonProgramTools,
@@ -1987,6 +2063,7 @@ module.exports = {
                 title = 'Saved versions'
                 content = [
                     h('p', 'Up to 20 versions per channel, within a 64 MiB history budget. Opening a version creates a draft; it does not change the live channel.'),
+                    sourceSupported ? h('p', 'Source and recipe choices stay as currently edited. Saved queues and aired positions are not rewound.') : null,
                     ...model.versions.map((version, index) => h('div', { class: 'channel-version-row', key: version.revision }, [
                         h('span', `${new Date(version.savedAt).toLocaleString()} - ${version.name} - ${version.programs} programs`),
                         button('Compare', () => compareVersion(version)),
@@ -2092,6 +2169,11 @@ module.exports = {
         function modal() {
             const body = tab.value === 'basic' ? basicTab()
                 : tab.value === 'programming' ? programmingTab()
+                    : ['sources', 'recipe'].includes(tab.value) ? h(SourceEditor, {
+                        draft: channel._sourceEditor, status: sourceStatus.value, message: sourceMessage.value,
+                        busy: sourceBusy.value, disabled: sourceDisabled.value, view: tab.value, attempt: sourceAttempt.value,
+                        onChange: recordEdit, onBrowse: showPlexLibrary, onRefresh: refreshSources, onCheck: checkSource,
+                    })
                     : tab.value === 'flex' ? flexTab()
                         : tab.value === 'epg' ? epgTab()
                             : tab.value === 'ffmpeg' ? ffmpegTab() : onDemandTab()
@@ -2111,6 +2193,7 @@ module.exports = {
                         h('div', { class: 'modal-header' }, [
                             h('ul', { class: 'nav nav-tabs' }, [
                                 tabButton('Properties', 'basic'), tabButton('Programming', 'programming'),
+                                ...(sourceSupported ? [tabButton('Sources', 'sources'), tabButton('Recipe', 'recipe')] : []),
                                 tabButton('Flex', 'flex'), tabButton('EPG', 'epg'),
                                 tabButton('FFmpeg', 'ffmpeg'), tabButton('On-demand', 'ondemand'),
                             ]),
@@ -2129,7 +2212,7 @@ module.exports = {
                                 h('button', {
                                     class: 'btn btn-sm btn-primary',
                                     type: 'button',
-                                    disabled: saving.value || !channel.programs.length,
+                                    disabled: saving.value || sourceBusy.value || !channel.programs.length,
                                     onClick: () => finish(channel),
                                 }, isNewChannel.value ? 'Add Channel' : 'Update Channel'),
                             ]),
@@ -2152,6 +2235,7 @@ module.exports = {
             programListHeight.value = Number.isFinite(height) ? Math.min(64, Math.max(1, height)) : 30
             loadAuxiliaryData()
             loadDrafts()
+            refreshSources()
             if (typeof window !== 'undefined') {
                 window.addEventListener('beforeunload', warnBeforeLeave)
                 window.addEventListener('dizquetv-before-navigate', guardNavigation)

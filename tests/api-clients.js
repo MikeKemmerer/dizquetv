@@ -32,6 +32,16 @@ async function testDizquetv() {
             assert.deepStrictEqual(calls.pop(), expected);
         }
         await expectCall(client.getVersion(), { method: 'GET', url: '/api/version' });
+        await expectCall(client.getChannelSources(42), { method: 'GET', url: '/api/channel-sources/42' });
+        const expected = { id: 'saved-id', revision: 'saved-revision', instance: 'saved-instance' };
+        const sourceEdits = { add: [], pause: [], recipe: { mode: 'continuous' } };
+        await expectCall(client.checkChannelSource(42, 'source-id', expected), {
+            method: 'POST', url: '/api/channel-sources/42/source-id/check',
+            data: JSON.stringify({ expected }), headers: jsonHeaders,
+        });
+        await expectCall(client.saveChannelEditor({ number: 42 }, expected, sourceEdits), {
+            method: 'PUT', url: '/api/channel-editor', data: JSON.stringify({ channel: { number: 42 }, expected, sourceEdits }), headers: jsonHeaders,
+        });
         await expectCall(client.getChannelPrograms(42), { method: 'GET', url: '/api/channel/programs/42' });
         const from = new Date('2024-01-01T00:00:00Z');
         const to = new Date('2024-01-02T00:00:00Z');
