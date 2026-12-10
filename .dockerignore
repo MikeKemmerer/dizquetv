@@ -64,6 +64,7 @@
 !src/services/active-channel-service.js
 !src/services/cache-image-service.js
 !src/services/channel-service.js
+!src/services/channel-recovery.js
 !src/services/configure-server-i18n.js
 !src/services/event-service.js
 !src/services/ffmpeg-settings-service.js
@@ -80,6 +81,7 @@
 !src/services/time-slots-service.js
 !src/services/tv-guide-service.js
 !src/services/uploaded-image-static.js
+!src/services/update-checker.js
 !src/services/uuid.js
 !src/svg/dizquetv.svg
 !src/svg/generic-error-screen.svg
@@ -101,6 +103,9 @@
 !web/vue/channel-children/index.js
 !web/vue/channel-help/index.js
 !web/vue/channel/index.js
+!web/vue/channel/edit-history.js
+!web/vue/channel/draft-store.js
+!web/vue/channel/edit-dialog.js
 !web/vue/channels/index.js
 !web/vue/collections/collection-route.js
 !web/vue/collections/index.js

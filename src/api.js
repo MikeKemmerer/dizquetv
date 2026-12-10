@@ -14,6 +14,7 @@ const throttle = require('./services/throttle');
 const safeUploadName = require('./services/safe-upload-name');
 const parseImageUpload = require('./services/parse-image-upload');
 const rateLimit = require('express-rate-limit');
+const { UpdateChecker } = require('./services/update-checker');
 
 function safeString(object) {
   let o = object;
@@ -30,6 +31,7 @@ module.exports = { router: api }
 function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideService, _m3uService, eventService, ffmpegSettingsService ) {
     let m3uService = _m3uService;
     const router = express.Router()
+    const updateChecker = new UpdateChecker();
     const plexServerDB = new PlexServerDB(channelService, fillerDB, customShowDB, db);
     const uploadRateLimit = rateLimit({
         windowMs: 60 * 1000,
@@ -38,18 +40,36 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
     });
 
     router.get('/api/version', async (req, res) => {
+      let v = 'Unknown';
+      let ffmpegError;
       try {
         let ffmpegSettings = db['ffmpeg-settings'].find()[0];
-        let v = await (new FFMPEGInfo(ffmpegSettings)).getVersion();
-        res.send( {
+        v = await (new FFMPEGInfo(ffmpegSettings)).getVersion();
+      } catch(err) {
+          console.error(err);
+          ffmpegError = 'Unable to determine configured FFmpeg version.';
+      }
+        res.send({
             "dizquetv" : constants.VERSION_NAME,
             "ffmpeg" : v,
             "nodejs" : process.version,
-        } );
-      } catch(err) {
-          console.error(err);
-          res.status(500).send("error");
-      }
+            ...(ffmpegError ? { ffmpegError } : {}),
+        });
+    });
+    router.get('/api/version/updates', async (req, res) => {
+      try { res.json(await updateChecker.check(req.query.refresh === '1')); }
+      catch (error) { console.error(error); res.status(503).json({ error: 'Update information is unavailable.' }); }
+    });
+    router.get('/api/instance', async (req, res) => {
+      try {
+        if (!channelService.recovery) return res.sendStatus(503);
+        await channelService.recovery.ready;
+        return res.json({
+          id: channelService.recovery.instance,
+          name: process.env.DIZQUETV_INSTANCE_NAME || 'dizqueTV',
+          version: constants.VERSION_NAME,
+        });
+      } catch (error) { console.error(error); return res.sendStatus(500); }
     });
 
     // Plex Servers
@@ -237,6 +257,73 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
        res.status(500).send("error");
       }
     })
+    function recoveryError(res, error) {
+      if (error.code === 'CHANNEL_CONFLICT') return res.status(409).json({ error: error.message });
+      if (error.code === 'INVALID_CHANNEL_NUMBER') return res.status(400).json({ error: error.message });
+      if (error.code === 'ENOENT') return res.status(404).json({ error: 'Channel not found' });
+      console.error(error);
+      return res.status(500).json({ error: 'Unable to complete channel recovery operation.' });
+    }
+    router.get('/api/channel-editor/:number', async (req, res) => {
+      try {
+        if (!channelService.recovery) return res.status(503).json({ error: 'Recovery is unavailable.' });
+        if (!/^(0|[1-9][0-9]*)$/.test(req.params.number) || !Number.isSafeInteger(Number(req.params.number))) return res.sendStatus(400);
+        const snapshot = await channelService.recovery.snapshot(Number(req.params.number));
+        return res.json(snapshot);
+      } catch (error) { return recoveryError(res, error); }
+    });
+    router.put('/api/channel-editor', async (req, res) => {
+      try {
+        if (!channelService.recovery) return res.sendStatus(503);
+        const { channel, expected } = req.body || {};
+        if (!channel || !expected || typeof expected.instance !== 'string' ||
+            !Object.prototype.hasOwnProperty.call(expected, 'revision') ||
+            !Object.prototype.hasOwnProperty.call(expected, 'id')) return res.sendStatus(400);
+        const saved = await channelService.saveChannel(channel.number, channel, {
+          allowRenumber: true, atomicRenumber: true, expected,
+        });
+        return res.json({ number: saved.number, id: saved._channelId, revision: saved._revision });
+      } catch (error) { return recoveryError(res, error); }
+    });
+    router.delete('/api/channel-editor', async (req, res) => {
+      try {
+        if (!channelService.recovery) return res.sendStatus(503);
+        const { number, expected } = req.body || {};
+        if (!expected || typeof expected.instance !== 'string' ||
+            !Object.prototype.hasOwnProperty.call(expected, 'revision') ||
+            !Object.prototype.hasOwnProperty.call(expected, 'id')) return res.sendStatus(400);
+        await channelService.deleteChannel(number, { expected });
+        return res.json({ number });
+      } catch (error) { return recoveryError(res, error); }
+    });
+    router.get('/api/channel-recovery', async (req, res) => {
+      try { return res.json(channelService.recovery ? await channelService.recovery.deleted() : []); }
+      catch (error) { return recoveryError(res, error); }
+    });
+    router.get('/api/channel-recovery/:id', async (req, res) => {
+      try {
+        const versions = channelService.recovery && await channelService.recovery.versions(req.params.id);
+        return versions ? res.json(versions) : res.sendStatus(404);
+      } catch (error) { return recoveryError(res, error); }
+    });
+    router.delete('/api/channel-recovery/:id', async (req, res) => {
+      try {
+        const removed = channelService.recovery && await channelService.recovery.removeDeleted(req.params.id);
+        return removed ? res.json({ removed: true }) : res.sendStatus(404);
+      } catch (error) { return recoveryError(res, error); }
+    });
+    router.get('/api/channel-recovery/:id/:revision', async (req, res) => {
+      try {
+        const channel = channelService.recovery && await channelService.recovery.version(req.params.id, req.params.revision);
+        return channel ? res.json(channel) : res.sendStatus(404);
+      } catch (error) { return recoveryError(res, error); }
+    });
+    router.delete('/api/channel-recovery/:id/:revision', async (req, res) => {
+      try {
+        const removed = channelService.recovery && await channelService.recovery.removeVersion(req.params.id, req.params.revision);
+        return removed ? res.json({ removed: true }) : res.sendStatus(404);
+      } catch (error) { return recoveryError(res, error); }
+    });
     router.get('/api/channel/:number', async (req, res) => {
       try {
         let number = parseInt(req.params.number, 10);

@@ -1,5 +1,6 @@
 const path = require('path');
 var fs = require('fs');
+const { atomicJson } = require('../services/channel-recovery');
  
 class ChannelDB {
 
@@ -23,28 +24,15 @@ class ChannelDB {
                 })
             });
         } catch (err) {
-            console.error(err);
-            return null;
+            if (err.code === 'ENOENT') return null;
+            throw err;
         }
     }
     
     async saveChannel(number, json) {
         await this.validateChannelJson(number, json);
         let f = path.join(this.folder, `${json.number}.json` );
-        return await new Promise( (resolve, reject) => {
-            let data = undefined;
-            try {
-                data = JSON.stringify(json);
-            } catch (err) {
-                return reject(err);
-            }
-            fs.writeFile(f, data, (err) => {
-                if (err) {
-                    return reject(err);
-                }
-                resolve();
-            });
-        });
+        await atomicJson(f, json);
     }
 
     saveChannelSync(number, json) {

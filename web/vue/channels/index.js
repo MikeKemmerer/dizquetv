@@ -7,6 +7,7 @@ function clone(value) {
     if (value && typeof value === 'object') {
         return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, clone(item)]))
     }
+
     return value
 }
 
@@ -35,6 +36,7 @@ module.exports = {
         const state = reactive({
             channels: [], loading: false, busy: false, error: '',
             editorVisible: false, selectedChannel: null,
+            editorContext: null, deletedChannels: null,
         })
         let disposed = false
         let version = 0
@@ -89,7 +91,15 @@ module.exports = {
             const request = version
             try {
                 let selected = null
-                if (row) {
+                let context = null
+                if (dependency('dizquetv').getChannelEditor) {
+                    const number = row ? row.number : Math.max(0, ...state.channels.map(item => Number(item.number))) + 1
+                    const snapshot = await dependency('dizquetv').getChannelEditor(number)
+                    if (row && !snapshot.channel) throw new Error('This channel no longer exists.')
+                    selected = snapshot.channel ? clone(snapshot.channel) : null
+                    context = { id: snapshot.id, revision: snapshot.revision, instance: snapshot.instance }
+                    if (selected) selected.startTime = new Date(selected.startTime)
+                } else if (row) {
                     const [channel, programs] = await Promise.all([
                         dependency('dizquetv').getChannelProgramless(row.number),
                         dependency('dizquetv').getChannelPrograms(row.number),
@@ -102,6 +112,7 @@ module.exports = {
                 originalNumber = row ? row.number : undefined
                 savedNumbers = new Map(row ? [[String(row.number), row.number]] : [])
                 state.selectedChannel = selected
+                state.editorContext = context
                 editorChannels = clone(state.channels)
                 editorKey++
                 state.editorVisible = true
@@ -126,7 +137,9 @@ module.exports = {
             state.error = ''
             try {
                 const payload = clone(channel)
-                if (originalNumber === undefined) {
+                if (state.editorContext && dependency('dizquetv').saveChannelEditor) {
+                    await dependency('dizquetv').saveChannelEditor(payload, clone(state.editorContext))
+                } else if (originalNumber === undefined) {
                     await dependency('dizquetv').addChannel(payload)
                 } else {
                     await dependency('dizquetv').updateChannel(payload)
@@ -162,11 +175,18 @@ module.exports = {
             state.error = ''
             let removed = false
             try {
+                const api = dependency('dizquetv')
+                const snapshot = api.getChannelEditor && api.deleteChannelEditor ? await api.getChannelEditor(row.number) : null
+                if (snapshot && !snapshot.channel) throw new Error('This channel no longer exists. Refresh channels.')
                 const confirm = props.confirmDelete || (text =>
                     typeof window !== 'undefined' && typeof window.confirm === 'function' && window.confirm(text))
-                if (!await confirm(`Are you sure to delete channel: ${row.name}?`) || disposed) return
+                if (!await confirm(`Are you sure to delete channel: ${snapshot ? snapshot.channel.name : row.name}?`) || disposed) return
                 row.pending = true
-                await dependency('dizquetv').removeChannel(clone(row))
+                if (snapshot) {
+                    await api.deleteChannelEditor(row.number, {
+                        id: snapshot.id, revision: snapshot.revision, instance: snapshot.instance,
+                    })
+                } else await dependency('dizquetv').removeChannel(clone(row))
                 removed = true
             } catch (error) {
                 if (!disposed) state.error = message('Unable to delete channel.', error)
@@ -177,6 +197,44 @@ module.exports = {
                 }
             }
             if (removed && !disposed) await refreshChannels()
+        }
+
+        async function loadDeleted() {
+            try { state.deletedChannels = await dependency('dizquetv').getDeletedChannels() }
+            catch (error) { state.error = message('Unable to load deleted-channel recovery.', error) }
+        }
+
+        async function restoreDeleted(record) {
+            if (state.busy || state.editorVisible || !record.latest) return
+            try {
+                state.busy = true
+                const api = dependency('dizquetv')
+                const historical = await api.getChannelVersion(record.id, record.latest.revision)
+                const used = new Set(state.channels.map(item => Number(item.number)))
+                const number = used.has(record.number) ? Math.max(0, ...used) + 1 : record.number
+                const snapshot = await api.getChannelEditor(number)
+                if (snapshot.channel) throw new Error('The recovery channel number was just taken. Refresh and retry.')
+                originalNumber = undefined
+                state.selectedChannel = { ...clone(historical), number, startTime: new Date(historical.startTime) }
+                state.editorContext = { id: null, revision: null, instance: snapshot.instance, recoveryId: record.id }
+                editorChannels = clone(state.channels)
+                editorKey++
+                state.editorVisible = true
+                state.deletedChannels = null
+            } catch (error) { state.error = message('Unable to open recovered channel as a draft.', error) }
+            finally { state.busy = false }
+        }
+
+        async function removeDeletedRecovery(record) {
+            const confirm = props.confirmDelete || (text =>
+                typeof window !== 'undefined' && window.confirm(text))
+            if (!await confirm(`Permanently remove every recovery version for deleted channel ${record.number}? This cannot be undone.`)) return
+            state.busy = true
+            try {
+                await dependency('dizquetv').removeDeletedChannelRecovery(record.id)
+                await loadDeleted()
+            } catch (error) { state.error = message('Unable to remove deleted-channel recovery.', error) }
+            finally { state.busy = false }
         }
 
         onMounted(refreshChannels)
@@ -190,6 +248,7 @@ module.exports = {
                     key: editorKey,
                     visible: true,
                     channel: state.selectedChannel,
+                    editorContext: state.editorContext,
                     channels: editorChannels,
                     dizquetv: dependency('dizquetv'),
                     plex: dependency('plex'),
@@ -206,6 +265,9 @@ module.exports = {
                             type: 'button', class: 'btn btn-sm btn-link', disabled: locked,
                             onClick: refreshChannels,
                         }, 'Refresh channels'),
+                        dependency('dizquetv').getDeletedChannels ? h('button', {
+                            type: 'button', class: 'btn btn-sm btn-link', disabled: locked, onClick: loadDeleted,
+                        }, 'Recover deleted channel') : null,
                         h('button', {
                             class: 'btn btn-sm btn-primary',
                             type: 'button', 'aria-label': 'Create channel', disabled: locked,
@@ -213,6 +275,18 @@ module.exports = {
                         }, [h('span', { class: 'fa fa-plus', 'aria-hidden': 'true' })]),
                     ])
                 ]),
+                state.deletedChannels ? h('section', { class: 'alert alert-light' }, [
+                    h('h6', 'Deleted-channel recovery'),
+                    !state.deletedChannels.length ? h('p', 'No deleted channels have recovery versions.') : null,
+                    ...state.deletedChannels.map(record => h('p', { key: record.id }, [
+                        `${record.number} - ${record.latest ? record.latest.name : 'Channel'}. `,
+                        h('button', { type: 'button', class: 'btn btn-sm btn-outline-secondary',
+                            disabled: locked, onClick: () => restoreDeleted(record) }, 'Open recovery draft'),
+                        h('button', { type: 'button', class: 'btn btn-sm btn-outline-danger',
+                            disabled: locked, onClick: () => removeDeletedRecovery(record) }, 'Permanently remove recovery'),
+                    ])),
+                    h('button', { type: 'button', class: 'btn btn-sm btn-link', onClick: () => { state.deletedChannels = null } }, 'Close recovery'),
+                ]) : null,
                 state.error ? h('p', { role: 'alert', class: 'text-danger' }, state.error) : null,
                 state.loading ? h('p', { role: 'status' }, 'Loading channels…') : null,
                 h('table', { class: 'table', 'aria-label': 'Channels', 'aria-busy': state.loading || state.busy }, [

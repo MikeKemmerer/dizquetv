@@ -137,9 +137,17 @@ test('upgraded channel, filler and ffmpeg settings round trip over local HTTP', 
             assert.deepEqual(await request('GET', '/api/channel/programs/12'), fixture.programs);
             const saved = { ...fixture, name: 'Synthetic updated' };
             assert.deepEqual(await request('PUT', '/api/channel', saved), { number: 12 });
-            assert.deepEqual(await request('GET', '/api/channel/12'), saved);
+            const persisted = await request('GET', '/api/channel/12');
+            const { _channelId, _revision, ...savedContent } = persisted;
+            assert.match(_channelId, /^[a-f0-9]{64}$/);
+            assert.match(_revision, /^[a-f0-9-]{36}$/);
+            assert.deepEqual(savedContent, saved);
+            const editor = await request('GET', '/api/channel-editor/12');
+            assert.equal(editor.id, _channelId);
+            assert.equal(editor.revision, _revision);
+            assert.deepEqual(editor.channel, persisted);
             assert.deepEqual(await request('GET', '/api/channel/programs/12'), saved.programs);
-            assert.deepEqual(readJson(path.join(root, 'channels', '12.json')), saved);
+            assert.deepEqual(readJson(path.join(root, 'channels', '12.json')), persisted);
 
             const loadedFiller = await request('GET', '/api/filler/synthetic-filler');
             assert.deepEqual(loadedFiller, { ...filler, id: 'synthetic-filler' });
@@ -155,7 +163,7 @@ test('upgraded channel, filler and ffmpeg settings round trip over local HTTP', 
             assert.deepEqual(readJson(path.join(root, 'ffmpeg-settings.json'))[0].unknownSetting, ffmpeg.unknownSetting);
 
             channelCache.clear();
-            assert.deepEqual(await request('GET', '/api/channel/12'), saved);
+            assert.deepEqual(await request('GET', '/api/channel/12'), persisted);
         } finally {
             await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
         }

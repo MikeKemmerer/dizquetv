@@ -49,28 +49,27 @@ async function checkVersion(mount) {
     const root = node('root')
     const destroy = mount({ getVersion: () => request }, root)
 
-    const ui = find(root, (item) => item.props.id === 'uiversion')
+    const ui = find(root, (item) => item.props.id === 'bundled-ui-version')
     assert(ui)
-    assert(find(ui, (item) => item.props.class === 'loader'))
+    assert.equal(ui.text, require('../package.json').version)
     assert(find(root, (item) => item.text === 'dizqueTV-backend'))
 
-    // The independently loaded version.js owns the UI version cell.
-    ui.children = []
-    ui.text = 'synthetic-ui'
     resolveVersion({ dizquetv: 'synthetic-backend', ffmpeg: 'synthetic-ffmpeg', nodejs: 'synthetic-node' })
     await request
     await vue.nextTick()
     for (const text of ['synthetic-backend', 'synthetic-ffmpeg', 'synthetic-node']) {
         assert(find(root, (item) => item.text === text))
     }
-    assert.strictEqual(ui.text, 'synthetic-ui')
+    assert.strictEqual(ui.text, require('../package.json').version)
     destroy()
     assert.deepStrictEqual(root.children, [])
 
     const failureRoot = node('root')
     const destroyFailure = mount({ getVersion: () => Promise.reject(new Error('synthetic failure')) }, failureRoot)
+    await new Promise(resolve => setImmediate(resolve))
     await vue.nextTick()
-    assert(find(failureRoot, (item) => item.props.class === 'loader'))
+    assert(find(failureRoot, (item) => item.props.role === 'alert'))
+    assert.equal(find(failureRoot, (item) => item.props.class === 'loader'), null)
     destroyFailure()
 }
 

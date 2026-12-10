@@ -1,5 +1,6 @@
 const events = require('events')
 const channelCache = require("../channel-cache");
+const { ChannelRecovery } = require('./channel-recovery');
 
 function channelNumber(value) {
     if (typeof value === 'string') {
@@ -24,6 +25,7 @@ class ChannelService extends events.EventEmitter {
         super();
         this.channelDB = channelDB;
         this.onDemandService = null;
+        this.recovery = channelDB.folder ? new ChannelRecovery(channelDB) : null;
     }
 
     setOnDemandService(onDemandService) {
@@ -31,7 +33,12 @@ class ChannelService extends events.EventEmitter {
     }
 
     async saveChannel(number, channelJson, options) {
+        if (this.recovery && !(options && options.locked)) {
+            return this.recovery.run(() => this.saveChannel(number, channelJson, { ...options, locked: true }))
+                .catch(error => { channelCache.clear(); throw error; });
+        }
         number = channelNumber(number);
+        channelJson = JSON.parse(JSON.stringify(channelJson));
         const hasOriginalNumber = channelJson != null &&
             Object.prototype.hasOwnProperty.call(channelJson, '_originalChannelNumber');
         const originalNumber = hasOriginalNumber
@@ -53,21 +60,38 @@ class ChannelService extends events.EventEmitter {
             ignoreOnDemand = false;
             this.onDemandService.fixupChannelBeforeSave( channel, previousChannel, previousNumber );
         }
+        if (this.recovery) {
+            channel = await this.recovery.commit(number, channel, {
+                originalNumber: options && options.atomicRenumber ? originalNumber : number,
+                expected: options && options.expected,
+                runtime: options && options.ignoreOnDemand === true,
+            });
+        } else await this.channelDB.saveChannel( number, channel );
+        if (options && options.atomicRenumber && originalNumber !== number) channelCache.clear();
         channelCache.saveChannelConfig( number, channel);
-        await this.channelDB.saveChannel( number, channel );
 
         this.emit('channel-update', { channelNumber: number,  channel: channel, ignoreOnDemand: ignoreOnDemand} );
+        if (options && options.atomicRenumber && originalNumber !== number) {
+            this.emit('channel-update', { channelNumber: originalNumber, channel: null });
+        }
+        return channel;
     }
 
-    async deleteChannel(number) {
+    async deleteChannel(number, options) {
+        if (this.recovery && !(options && options.locked)) {
+            return this.recovery.run(() => this.deleteChannel(number, { ...options, locked: true }))
+                .catch(error => { channelCache.clear(); throw error; });
+        }
         number = channelNumber(number);
-        await this.channelDB.deleteChannel( number );
+        if (this.recovery) await this.recovery.commit(number, null, { expected: options && options.expected });
+        else await this.channelDB.deleteChannel( number );
         this.emit('channel-update', { channelNumber: number,  channel: null} );
 
         channelCache.clear();
     }
 
     async getChannel(number) {
+        if (this.recovery) await this.recovery.ready;
         let lis = await channelCache.getChannelConfig(this.channelDB, number)
         if ( lis == null || lis.length !== 1) {
             return null;
@@ -76,10 +100,12 @@ class ChannelService extends events.EventEmitter {
     }
 
     async getAllChannelNumbers() {
+        if (this.recovery) await this.recovery.ready;
         return await channelCache.getAllNumbers(this.channelDB);
     }
 
     async getAllChannels() {
+        if (this.recovery) await this.recovery.ready;
         return await channelCache.getAllChannels(this.channelDB);
     }
 
