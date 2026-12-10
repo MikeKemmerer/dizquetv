@@ -58,6 +58,10 @@ class PlexPlayer {
 
         try {
             let plexSettings = db['plex-settings'].find()[0];
+            if (ffmpegSettings.enableFFMPEGTranscoding && ffmpegSettings.normalizeAudio) {
+                // Avoid source-dependent gain/clipping before FFmpeg levels the decoded audio.
+                plexSettings = { ...plexSettings, audioBoost: '100' };
+            }
             let plexTranscoder = new PlexTranscoder(this.clientId, server, plexSettings, channel, lineupItem);
             this.plexTranscoder = plexTranscoder;
             let watermark = this.context.watermark;
