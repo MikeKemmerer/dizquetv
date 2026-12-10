@@ -30,7 +30,7 @@ class ProgramPlayer {
         this.context = context;
         let program = context.lineupItem;
         if (context.m3u8) {
-            context.ffmpegSettings.normalizeAudio = false;
+            context.ffmpegSettings = { ...context.ffmpegSettings, disableAudioPadding: true };
             // people might want the codec normalization to stay because of player support
             context.ffmpegSettings.normalizeResolution = false;
         }
