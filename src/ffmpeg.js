@@ -57,7 +57,7 @@ class FFMPEG extends events.EventEmitter {
         this.wantedH = parsed.h;
 
         this.sentData = false;
-        this.apad = this.opts.normalizeAudio;
+        this.apad = this.opts.normalizeAudio && !this.opts.disableAudioPadding;
         this.audioChannelsSampleRate = this.opts.normalizeAudio;
         this.ensureResolution = this.opts.normalizeResolution;
         this.volumePercent =  this.opts.audioVolumePercent;
@@ -139,6 +139,9 @@ class FFMPEG extends events.EventEmitter {
 
         //TODO: Do something about missing audio stream
         if (!isConcatPlaylist) {
+            const normalizeLoudness = this.opts.normalizeAudio &&
+                (typeof(streamUrl.errorTitle) === 'undefined' ||
+                    (streamUrl.errorTitle === 'offline' && !!this.channel.offlineSoundtrack));
             let inputFiles = 0;
             let audioFile = -1;
             let videoFile = -1;
@@ -245,7 +248,9 @@ class FFMPEG extends events.EventEmitter {
                     //this tune apparently makes the video compress better
                     // when it is the same image
                     stillImage = true;
-                    this.volumePercent = Math.min(70, this.volumePercent);
+                    if (!normalizeLoudness) {
+                        this.volumePercent = Math.min(70, this.volumePercent);
+                    }
 
                 } else if (this.opts.errorScreen == 'static') {
                     ffmpegArgs.push(
@@ -424,28 +429,36 @@ class FFMPEG extends events.EventEmitter {
                 videoComplex += `;${currentVideo}${waterVideo}overlay=${overlayShortest}${p}${icnDur}[comb]`
                 currentVideo = '[comb]';
             }
-
-
+            if (normalizeLoudness) {
+                // Downmix before measuring loudness; normalize before the user's volume trim.
+                audioComplex += `;${currentAudio}aformat=channel_layouts=${this.opts.audioChannels}c,` +
+                    'loudnorm=I=-16:LRA=7:TP=-2:linear=false,' +
+                    'acompressor=threshold=0.2511886:ratio=2:attack=20:release=250:makeup=1:link=maximum[leveled]';
+                currentAudio = '[leveled]';
+            }
             if (this.volumePercent != 100) {
                 var f = this.volumePercent / 100.0;
                 audioComplex += `;${currentAudio}volume=${f}[boosted]`;
                 currentAudio = '[boosted]';
+            }
+            if (normalizeLoudness) {
+                // Disable automatic makeup gain so attenuation and mute remain effective.
+                audioComplex += `;${currentAudio}alimiter=limit=0.794328:attack=1:level=false[limited]`;
+                currentAudio = '[limited]';
             }
             // Align audio is just the apad filter applied to audio stream
             if (this.apad &&  (this.audioOnly !== true) ) {
                 //it doesn't make much sense to pad audio when there is no video
                 audioComplex += `;${currentAudio}apad=whole_dur=${streamStats.duration}ms[padded]`;
                 currentAudio = '[padded]';
-            } else if (this.audioChannelsSampleRate) {
-                //TODO: Do not set this to true if audio channels and sample rate are already good
-                transcodeAudio = true;
             }
 
             // If no filters have been applied, then the stream will still be
             // [video] , in that case, we do not actually add the video stuff to
             // filter_complex and this allows us to avoid transcoding.
             var transcodeVideo = (this.opts.normalizeVideoCodec &&  isDifferentVideoCodec( streamStats.videoCodec, this.opts.videoEncoder) );
-            var transcodeAudio = (this.opts.normalizeAudioCodec &&  isDifferentAudioCodec( streamStats.audioCodec, this.opts.audioEncoder) );
+            var transcodeAudio = this.audioChannelsSampleRate ||
+                (this.opts.normalizeAudioCodec && isDifferentAudioCodec(streamStats.audioCodec, this.opts.audioEncoder));
             var filterComplex = '';
             if ( (!transcodeVideo) && (currentVideo == '[minsiz]') ) {
                 //do not change resolution if no other transcoding will be done
@@ -512,7 +525,7 @@ class FFMPEG extends events.EventEmitter {
                 ffmpegArgs.push(
                             `-b:a`, `${this.opts.audioBitrate}k`,
                             `-maxrate:a`, `${this.opts.audioBitrate}k`,
-                            `-bufsize:a`, `${this.opts.videoBufSize}k`
+                            `-bufsize:a`, `${this.opts.audioBufSize}k`
                 );
                 if (this.audioChannelsSampleRate) {
                     ffmpegArgs.push(

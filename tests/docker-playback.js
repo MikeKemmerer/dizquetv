@@ -208,6 +208,15 @@ async function main() {
         ffmpeg('-f', 'lavfi', '-i', 'sine=frequency=997:sample_rate=48000',
             '-t', '4', '/validation/media/tone.wav');
         console.log('PASS: generated synthetic video/audio, ffprobe and full CPU decode.');
+        docker(['exec', '-e', 'FFMPEG_AUDIO_INTEGRATION=1', owner, '/usr/local/bin/node', '-e', `
+            const Module = require('module');
+            const test = new Module('/home/node/app/tests/ffmpeg-audio.js', module);
+            test.filename = '/home/node/app/tests/ffmpeg-audio.js';
+            test.paths = Module._nodeModulePaths('/home/node/app/tests');
+            test._compile(${JSON.stringify(fs.readFileSync(path.join(root, 'tests', 'ffmpeg-audio.js'), 'utf8'))},
+                test.filename);
+        `], 180000);
+        console.log('PASS: actual app audio graphs level quiet/loud/filler/mono/stereo/surround sources, control dynamics, preserve silence/volume trim and avoid clipping.');
 
         const tlsKey = path.join(context, 'synthetic-tls.key');
         const tlsCert = path.join(context, 'synthetic-tls.crt');
