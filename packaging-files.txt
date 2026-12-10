@@ -86,6 +86,7 @@ web/vue/channel-help/index.js
 web/vue/channel/draft-store.js
 web/vue/channel/edit-dialog.js
 web/vue/channel/edit-history.js
+web/vue/channel/filler-decision.js
 web/vue/channel/index.js
 web/vue/channel/source-editor.js
 web/vue/channels/index.js
