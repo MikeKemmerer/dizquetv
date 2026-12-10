@@ -35,5 +35,5 @@ module.exports = {
     // staying active, it checks every 5 seconds
     PLAYED_MONITOR_CHECK_FREQUENCY: 5*1000,
 
-    VERSION_NAME: "2.0.0-beta.8"
+    VERSION_NAME: "2.0.0-beta.9"
 }
