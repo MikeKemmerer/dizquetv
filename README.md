@@ -519,6 +519,20 @@ counts, associated field errors,
 native library focus and responsive/coarse-pointer/enlarged-text controls.
 These browser checks do not establish non-Chromium support.
 
+### Latest filler decision
+
+Open a saved channel's **Flex** tab to see what the picker last selected, how
+much Flex time was left, and why evaluated clips were skipped. An eligible
+clip can lose the weighted draw. The picker may not evaluate every clip.
+**Refresh decision** reads the latest record; it does not run the picker or
+save editor changes. A selection does not confirm successful playback.
+
+The server keeps only the latest record per channel identity in memory, up to
+128 records and 24 reason rows per record. Records are not saved to disk and
+disappear after a restart or eviction. A channel can show no decision until
+a stream needs a fresh filler selection; reusing a cached lineup does not
+create a new decision.
+
 ### Standalone archives
 
 The archive contains application source, built web assets, production

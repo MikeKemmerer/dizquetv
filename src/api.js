@@ -274,6 +274,13 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
       console.error(error);
       return res.status(500).json({ error: 'Unable to complete channel recovery operation.' });
     }
+    router.get('/api/channel-editor/:number/filler-decision', async (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      try {
+        const result = await channelService.getFillerDecision(req.params.number);
+        return result ? res.json(result) : res.sendStatus(404);
+      } catch (error) { return recoveryError(res, error); }
+    });
     router.get('/api/channel-editor/:number', async (req, res) => {
       try {
         if (!channelService.recovery) return res.status(503).json({ error: 'Recovery is unavailable.' });

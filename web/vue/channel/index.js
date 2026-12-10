@@ -4,6 +4,7 @@ const { EditHistory } = require('./edit-history')
 const { openDraftStore, decodeDraft } = require('./draft-store')
 const EditDialog = require('./edit-dialog')
 const { SourceEditor, draftForChannel, stageFollow, editsForDraft } = require('./source-editor')
+const FillerDecision = require('./filler-decision')
 
 const MAX_CHANNEL_NUMBER = 9999
 const MAX_PROGRAMS = 50000
@@ -1807,6 +1808,9 @@ module.exports = {
                     h('span', filler.percentage || ''),
                     h('button', { type: 'button', onClick: () => { channel.fillerCollections.splice(index, 1); refreshFillerOptions() } }, '−'),
                 ])),
+                props.editorContext?.id && !props.editorContext.recoveryId && props.dizquetv.getFillerDecision
+                    ? h(FillerDecision, { number: originalNumber.value, identity: props.editorContext, dizquetv: props.dizquetv })
+                    : null,
             ])
         }
         function epgTab() {

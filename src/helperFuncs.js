@@ -63,7 +63,12 @@ function getCurrentProgramAndTimeElapsed(date, channel, { exactBoundaries = fals
     return { program: channel.programs[currentProgramIndex], timeElapsed: timeElapsed, programIndex: currentProgramIndex }
 }
 
-function createLineup(programPlayTime, obj, channel, fillers, isFirst) {
+function decisionTitle(title) {
+    return typeof title === 'string' ? title.slice(0, 120)
+        .replace(/[\x00-\x1f\x7f]/g, ' ').replace(/https?:\/\/\S*/gi, '[link]').trim() : '';
+}
+
+function createLineup(programPlayTime, obj, channel, fillers, isFirst, decision) {
     let timeElapsed = obj.timeElapsed
     // Start time of a file is never consistent unless 0. Run time of an episode can vary. 
     // When within 30 seconds of start time, just make the time 0 to smooth things out
@@ -98,7 +103,9 @@ function createLineup(programPlayTime, obj, channel, fillers, isFirst) {
             if ( (channel.offlineMode === 'clip') && (channel.fallback.length != 0) ) {
                 special = JSON.parse(JSON.stringify(channel.fallback[0]));
             }
-            let randomResult = pickRandomWithMaxDuration(programPlayTime, channel, fillers, remaining + (isFirst? (7*24*60*60*1000) : 0) );
+            if (decision) decision.windowMs = remaining;
+            let randomResult = pickRandomWithMaxDuration(programPlayTime, channel, fillers,
+                remaining + (isFirst? (7*24*60*60*1000) : 0), decision);
             filler = randomResult.filler;
             if (filler == null && (typeof(randomResult.minimumWait) !== undefined) && (remaining > randomResult.minimumWait) ) {
                 remaining = randomResult.minimumWait;
@@ -138,6 +145,10 @@ function createLineup(programPlayTime, obj, channel, fillers, isFirst) {
                 beginningOffset: beginningOffset,
                 serverKey: filler.serverKey
             });
+            if (decision) {
+                decision.outcome = isSpecial ? 'fallback-clip' : 'clip';
+                decision.title = decisionTitle(filler.title);
+            }
             return lineup;
         }
         // pick the offline screen
@@ -153,6 +164,7 @@ function createLineup(programPlayTime, obj, channel, fillers, isFirst) {
             duration: remaining,
             start: 0
         })
+        if (decision) decision.outcome = 'fallback-picture';
         return lineup;
     }
     let originalTimeElapsed = timeElapsed;
@@ -181,7 +193,7 @@ function weighedPick(a, total) {
     return random.bool(a, total);
 }
 
-function pickRandomWithMaxDuration(programPlayTime, channel, fillers, maxDuration) {
+function pickRandomWithMaxDuration(programPlayTime, channel, fillers, maxDuration, decision) {
     let list = [];
     for (let i = 0; i < fillers.length; i++) {
         list = list.concat(fillers[i].content);
@@ -189,6 +201,15 @@ function pickRandomWithMaxDuration(programPlayTime, channel, fillers, maxDuratio
     let pick1 = null;
 
     let t0 = (new Date()).getTime();
+    const observed = decision ? new Map() : null;
+    let selectedKey;
+    function explain(key, clip, reason, value) {
+        if (!observed.has(key) && observed.size >= 24) {
+            decision.truncated = true;
+            return;
+        }
+        observed.set(key, { title: decisionTitle(clip.title), reason, ...(value === undefined ? {} : { value }) });
+    }
     let minimumWait = 1000000000;
     const D = 7*24*60*60*1000;
     const E = 5*60*60*1000;
@@ -221,16 +242,20 @@ function pickRandomWithMaxDuration(programPlayTime, channel, fillers, maxDuratio
 
       for (let i = 0; i < list.length; i++) {
         let clip = list[i];
+        const key = decision ? `${j}:${i}` : undefined;
         // a few extra milliseconds won't hurt anyone, would it? dun dun dun
         if (clip.duration <= maxDuration + SLACK ) {
             let t1 = channelCache.getProgramLastPlayTime(programPlayTime, channel.number, clip );
             if (t1 > maximumPlayTimeAllowed) {
+                if (decision) explain(key, clip, 'older-preference');
                 continue;
             }
             let timeSince = ( (t1 == 0) ?  D :  (t0 - t1) );
 
-            if (timeSince < channel.fillerRepeatCooldown - SLACK) {
+            const clipCoolingDown = timeSince < channel.fillerRepeatCooldown - SLACK;
+            if (clipCoolingDown) {
                 let w = channel.fillerRepeatCooldown - timeSince;
+                if (decision) explain(key, clip, 'clip-cooldown', w);
                 if (clip.duration + w <= maxDuration + SLACK) {
                     minimumWait = Math.min(minimumWait, w);
                 }
@@ -247,10 +272,12 @@ function pickRandomWithMaxDuration(programPlayTime, channel, fillers, maxDuratio
                         fillerId = fillers[j].id;
                         n = 0;
                     } else {
+                        if (decision) explain(key, clip, timeSince > 0 ? 'weighted-draw' : 'not-ready');
                         break;
                     }
                 } else {
                     let w = fillers[j].cooldown - timeSince;
+                    if (decision) explain(key, clip, 'list-cooldown', w);
                     if (clip.duration + w <= maxDuration + SLACK) {
                         minimumWait = Math.min(minimumWait, w);
                     }
@@ -259,21 +286,31 @@ function pickRandomWithMaxDuration(programPlayTime, channel, fillers, maxDuratio
                 }
             }
             if (timeSince <= 0) {
+                if (decision && !clipCoolingDown) explain(key, clip, 'not-ready');
                 continue;
             }
+            if (decision) explain(key, clip, 'weighted-draw');
             let s = norm_s( (timeSince >= E) ?  E : timeSince );
             let d = norm_d( clip.duration);
             let w = s + d;
             n += w;
             if (weighedPick(w,n)) {
                 pick1 = clip;
+                selectedKey = key;
             }
+        } else if (decision) {
+            explain(key, clip, 'too-long', clip.duration);
         }
       }
      }
      if (pick1 != null) {
         break;
      }
+    }
+    if (decision) {
+        observed.delete(selectedKey);
+        decision.at = t0;
+        decision.reasons = [...observed.values()];
     }
     let pick = pick1;
     if (pick != null) {

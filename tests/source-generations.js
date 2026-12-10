@@ -412,6 +412,26 @@ async function streamRouteTests(channels, programming, clock, snapshot) {
     await loading.response.finished;
     assert.deepEqual((await snapshot(31)).channel._sourceAutomation, loadingState.channel._sourceAutomation,
         'A loading screen prepared, activated or consumed followed-source programming');
+    await channels.saveChannel(60, {
+        number: 60, name: 'Filler decision fixture', startTime: new Date(clock - 5000).toISOString(),
+        programs: [{ isOffline: true, duration: 60_000 }, { title: 'After Flex', duration: 60_000 }],
+        fallback: [], offlineMode: 'pic',
+    });
+    const loadingFlex = await open(60, { first: '0' });
+    loadingFlex.player.stream.emit('end', { successful: true });
+    await loadingFlex.response.finished;
+    assert.equal((await channels.getFillerDecision(60)).decision, null);
+    const flex = await open(60);
+    assert.equal(flex.player.context.lineupItem.type, 'offline');
+    const decision = (await channels.getFillerDecision(60)).decision;
+    assert.equal(decision.outcome, 'fallback-picture');
+    assert.equal(decision.windowMs, 55_000);
+    flex.player.stream.emit('end', { successful: false });
+    await flex.response.finished;
+    const cachedFlex = await open(60);
+    assert.equal((await channels.getFillerDecision(60)).decision, decision, 'A cached lineup recorded a second decision');
+    cachedFlex.player.stream.emit('end', { successful: false });
+    await cachedFlex.response.finished;
     assert.equal(channels.listenerCount('channel-update'), 1, 'Stream cleanup leaked playback-update listeners');
 }
 

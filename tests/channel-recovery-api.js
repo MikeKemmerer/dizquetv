@@ -8,6 +8,87 @@ const ChannelDB = require('../src/dao/channel-db')
 const ChannelService = require('../src/services/channel-service')
 const FFMPEGInfo = require('../src/ffmpeg-info')
 const cache = require('../src/channel-cache')
+const helper = require('../src/helperFuncs')
+
+function fillerDecision(channel) {
+    const now = Date.now(), clip = (title, duration, key = title) => ({
+        title, duration, key, plexFile: 'https://example.test/secret?token=synthetic', serverKey: 'fixture',
+    })
+    const playTime = { update() {}, getProgramLastPlayTime: (number, key) =>
+        key.endsWith('|Cooling down') ? now - 1000 : 0 }
+    cache.recordPlayback(playTime, channel.number, now, {
+        type: 'commercial', fillerId: 'cooling-list', duration: 1000, start: 0,
+    })
+    cache.clearPlayback(channel.number)
+    const settings = { ...channel, fillerRepeatCooldown: 60_000 }
+    const program = { program: { isOffline: true, duration: 75_000 }, timeElapsed: 0 }
+    const fillers = [
+        { id: 'list', weight: 1, cooldown: 0, content: [
+            clip('Too long', 105_000), clip('Cooling down', 20_000),
+            clip('Selected clip', 20_000), clip('Other eligible', 20_000),
+        ] },
+        { id: 'cooling-list', weight: 1, cooldown: 60_000, content: [
+            clip('Collection cooldown', 20_000), clip('Never examined', 20_000),
+        ] },
+    ]
+    const original = helper.random.bool, originalInteger = helper.random.integer
+    try {
+        const pick = trace => {
+            const calls = []
+            helper.random.bool = (weight, total) => {
+                calls.push([weight, total])
+                return calls.length < 3
+            }
+            return { lineup: helper.createLineup(playTime, program, settings, fillers, false, trace), calls }
+        }
+        const trace = {}
+        assert.deepEqual(pick(trace), pick(undefined), 'Diagnostics changed the draw order or selected lineup')
+        assert.equal(trace.title, 'Selected clip')
+        assert.equal(trace.windowMs, 75_000)
+        assert.equal(trace.outcome, 'clip')
+        assert.deepEqual(trace.reasons.map(row => [row.title, row.reason]), [
+            ['Too long', 'too-long'], ['Cooling down', 'older-preference'],
+            ['Other eligible', 'weighted-draw'], ['Collection cooldown', 'list-cooldown'],
+        ])
+        assert(trace.reasons.find(row => row.reason === 'list-cooldown').value > 0)
+        assert(!JSON.stringify(trace).includes('synthetic'))
+
+        const cooling = {}
+        helper.createLineup(playTime, program, settings,
+            [{ id: 'list', weight: 1, cooldown: 0, content: [clip('Cooling down', 20_000)] }], false, cooling)
+        assert.equal(cooling.outcome, 'fallback-picture')
+        assert.equal(cooling.reasons[0].reason, 'clip-cooldown')
+        assert(cooling.reasons[0].value > 0)
+
+        const fallback = {}
+        const oversize = [{ id: 'long', weight: 1, cooldown: 0,
+            content: Array.from({ length: 60 }, (_, i) => clip(`Long ${i}`, 100_000)) }]
+        helper.createLineup(playTime, program, settings, oversize, false, fallback)
+        assert.equal(fallback.outcome, 'fallback-picture')
+        assert.equal(fallback.truncated, true)
+        assert.equal(fallback.reasons.length, 24)
+
+        const fallbackClip = {}
+        helper.createLineup(playTime, program, { ...settings, offlineMode: 'clip',
+            fallback: [clip('Standby https://example.test/?token=synthetic', 100_000)] }, [], false, fallbackClip)
+        assert.equal(fallbackClip.outcome, 'fallback-clip')
+        assert.equal(fallbackClip.title, 'Standby [link]')
+
+        const tuneIn = {}
+        helper.random.bool = () => true
+        helper.random.integer = () => 0
+        const longClip = [{ id: 'list', weight: 1, cooldown: 0, content: [clip('Long ID', 100_000)] }]
+        const lineup = helper.createLineup(playTime, program, settings, longClip, true, tuneIn)
+        assert.deepEqual(lineup, helper.createLineup(playTime, program, settings, longClip, true))
+        assert.equal(tuneIn.outcome, 'clip')
+        assert.equal(tuneIn.windowMs, 75_000)
+        assert.equal(lineup[0].start, 25_000)
+        return trace
+    } finally {
+        helper.random.bool = original
+        helper.random.integer = originalInteger
+    }
+}
 
 async function run() {
     const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'dizquetv-recovery-api-'))
@@ -26,7 +107,8 @@ async function run() {
             const response = await fetch(origin + url, { method, headers: { 'Content-Type': 'application/json' },
                 ...(body ? { body: JSON.stringify(body) } : {}) })
             const text = await response.text()
-            return { status: response.status, value: response.headers.get('content-type').includes('application/json') ? JSON.parse(text) : text }
+            return { status: response.status, cache: response.headers.get('cache-control'),
+                value: response.headers.get('content-type').includes('application/json') ? JSON.parse(text) : text }
         }
         const empty = (await request('/api/channel-editor/7')).value
         assert.equal(empty.channel, null)
@@ -34,6 +116,15 @@ async function run() {
             programs: [{ title: 'Program', duration: 1000 }], fallback: [], onDemand: { isOnDemand: false } }
         assert.equal((await request('/api/channel-editor', 'PUT', { channel, expected: empty })).status, 200)
         const saved = (await request('/api/channel-editor/7')).value
+        const diagnostics = '/api/channel-editor/7/filler-decision'
+        const noDecision = await request(diagnostics)
+        assert.equal(noDecision.cache, 'no-store')
+        assert.deepEqual(noDecision.value, { id: saved.id, instance: saved.instance, decision: null })
+        const decision = fillerDecision(saved.channel)
+        service.recordFillerDecision(saved.channel, decision)
+        assert.deepEqual((await request(diagnostics)).value.decision, decision)
+        assert.deepEqual((await request('/api/channel-editor/7')).value, saved, 'Diagnostics changed saved data')
+        assert.equal((await request('/api/channel-editor/nope/filler-decision')).status, 400)
         assert.equal((await request('/api/channel-editor', 'PUT', { channel, expected: empty })).status, 409)
         await service.saveChannel(7, { ...saved.channel, name: 'Legacy writer change' })
         assert.equal((await request('/api/channel-editor', 'PUT', { channel, expected: saved })).status, 409)
@@ -44,8 +135,21 @@ async function run() {
         assert.equal((await request('/api/channel-editor/7')).value.channel, null)
         const renumbered = (await request('/api/channel-editor/8')).value
         assert.equal(renumbered.id, saved.id)
+        assert.equal((await request(diagnostics)).status, 404)
+        assert.equal((await request('/api/channel-editor/8/filler-decision')).value.decision, null)
+        service.recordFillerDecision(renumbered.channel, decision)
         assert.equal((await request('/api/channel-editor', 'DELETE', { number: 8, expected: renumbered })).status, 200)
-        assert.equal((await request('/api/channel-recovery')).value[0].id, saved.id)
+        await service.saveChannel(8, { ...channel, number: 8 })
+        service.recordFillerDecision(renumbered.channel, decision)
+        const reused = (await request('/api/channel-editor/8/filler-decision')).value
+        assert.notEqual(reused.id, saved.id)
+        assert.equal(reused.decision, null, 'A stale playback decision leaked to a reused channel number')
+        const currentChannel = await service.getChannel(8)
+        service.recordFillerDecision(currentChannel, decision)
+        service.recordFillerDecision(renumbered.channel, { ...decision, at: decision.at + 1 })
+        assert.deepEqual((await request('/api/channel-editor/8/filler-decision')).value.decision, decision)
+        await service.deleteChannel(8)
+        assert((await request('/api/channel-recovery')).value.some(entry => entry.id === saved.id))
         const versions = (await request(`/api/channel-recovery/${saved.id}`)).value.versions
         const historical = await request(`/api/channel-recovery/${saved.id}/${versions[0].revision}`)
         assert.equal(historical.status, 200)

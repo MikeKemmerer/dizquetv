@@ -50,6 +50,7 @@ async function run() {
     const pageErrors = []
     let externalRevision = 0
     let updateMode = 'current'
+    let fillerDecisionMode = 'empty'
     let sourceMode = 'disabled', failSourceSave = false, sourceChecks = 0
     let releaseLogo
     const delayedLogo = new Promise(resolve => { releaseLogo = resolve })
@@ -107,6 +108,23 @@ async function run() {
                         })), automation: { configured: Boolean(channel._sourceAutomation),
                             enabled: Boolean(channel._sourceAutomation?.enabled), waitingForSources: !sourceChecks,
                             pending: null },
+                    })
+                }
+                const fillerDecisionPath = pathname.match(/^\/api\/channel-editor\/(\d+)\/filler-decision$/)
+                if (fillerDecisionPath) {
+                    if (req.method !== 'GET') {
+                        unexpected.push(`${req.method} ${pathname}: unexpected filler diagnostic mutation`)
+                        return send(405, {})
+                    }
+                    if (fillerDecisionMode === 'error') return send(503, {})
+                    return send(200, {
+                        id: `synthetic-${fillerDecisionMode === 'wrong-channel' ? 99 : fillerDecisionPath[1]}`,
+                        instance: 'synthetic-instance',
+                        decision: fillerDecisionMode === 'empty' ? null : {
+                            at: 1704067200000, windowMs: 75000, outcome: 'clip', title: 'Synthetic station ID',
+                            reasons: [{ title: 'Synthetic promo', reason: 'clip-cooldown', value: 45000 },
+                                { title: 'Other ID', reason: 'weighted-draw' }],
+                        },
                     })
                 }
                 const editorPath = pathname.match(/^\/api\/channel-editor\/(\d+)$/)
@@ -694,6 +712,35 @@ async function run() {
         await page.setViewportSize({ width: 1280, height: 720 })
         await page.getByRole('button', { name: 'Synthetic Edited', exact: true }).click()
         const recoverEditor = page.locator('.channel-editor-dialog')
+        const writesBeforeDecision = writes.length
+        await recoverEditor.getByRole('button', { name: 'Flex', exact: true }).click()
+        const diagnostic = recoverEditor.getByRole('region', { name: 'Latest filler decision' })
+        await diagnostic.getByText('No decision yet', { exact: true }).waitFor()
+        const refreshDecision = diagnostic.getByRole('button', { name: 'Refresh decision' })
+        fillerDecisionMode = 'ready'
+        await refreshDecision.click()
+        await diagnostic.getByText('Selected: Synthetic station ID', { exact: true }).waitFor()
+        const reasons = diagnostic.getByText('Why other clips were skipped', { exact: true })
+        await reasons.focus()
+        await page.keyboard.press('Enter')
+        await diagnostic.getByText('Clip cooldown: 45 sec left at selection.', { exact: true }).waitFor()
+        await diagnostic.getByText('Eligible, not selected in the weighted draw.', { exact: true }).waitFor()
+        assert(await reasons.evaluate(element => element === document.activeElement))
+        await page.setViewportSize({ width: 320, height: 720 })
+        assert(await diagnostic.evaluate(element => {
+            const rect = element.getBoundingClientRect()
+            return rect.left >= 0 && rect.right <= innerWidth && element.scrollWidth <= element.clientWidth
+        }), 'Expanded filler reasons overflow the phone editor')
+        await page.setViewportSize({ width: 1280, height: 720 })
+        fillerDecisionMode = 'error'
+        await refreshDecision.click()
+        await diagnostic.getByText('Could not refresh. Showing the previous result.', { exact: true }).waitFor()
+        assert(await diagnostic.getByText('Selected: Synthetic station ID', { exact: true }).isVisible())
+        fillerDecisionMode = 'wrong-channel'
+        await refreshDecision.click()
+        await diagnostic.getByText('This editor no longer matches the saved channel.', { exact: true }).waitFor()
+        assert.equal(await diagnostic.getByText('Selected: Synthetic station ID', { exact: true }).count(), 0)
+        assert.equal(writes.length, writesBeforeDecision)
         await recoverEditor.getByRole('button', { name: 'Properties', exact: true }).click()
         await recoverEditor.locator('#channelName').fill('Browser-only synthetic draft')
         await page.getByText('Unsaved changes - draft saved in this browser', { exact: true }).waitFor()
