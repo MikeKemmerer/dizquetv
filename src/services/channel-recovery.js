@@ -1,6 +1,8 @@
 const fs = require('fs').promises;
 const path = require('path');
 const crypto = require('crypto');
+const airingClock = require('./source-airing-clock');
+const channelCache = require('../channel-cache');
 
 const CHANNEL_BYTES = 64 * 1024 * 1024;
 const TOTAL_BYTES = 512 * 1024 * 1024;
@@ -44,8 +46,9 @@ async function syncDirectory(directory) {
 }
 
 class ChannelRecovery {
-    constructor(channelDB) {
+    constructor(channelDB, { now = () => Date.now() } = {}) {
         this.db = channelDB;
+        this.now = now;
         this.folder = path.join(channelDB.folder, '.recovery');
         this.catalogFile = path.join(this.folder, 'catalog.json');
         this.journalFile = path.join(this.folder, 'pending.json');
@@ -133,8 +136,43 @@ class ChannelRecovery {
             throw conflict('Playback progress belongs to an older channel configuration.');
         }
         const channel = value == null ? null : clone(value);
+        if (channel) delete channel._sourceEditor;
         const recoveryId = options.expected && options.expected.recoveryId;
         if (recoveryId && (!this.record(recoveryId) || !this.record(recoveryId).deleted || current)) throw conflict();
+        if (channel) {
+            // Import ledgers are server-owned, including during legacy/runtime saves
+            // and restores of an older programming snapshot.
+            let sources = current && current._followedSources;
+            let automation = current && current._sourceAutomation;
+            if (current && automation && !Object.prototype.hasOwnProperty.call(options, 'automationState')) {
+                const owned = { ...current, _sourceAutomation: clone(automation) };
+                airingClock.settle(owned, options.clockNow === undefined ? this.now() : options.clockNow,
+                    channelCache.getPlaybackLease(oldNumber));
+                automation = owned._sourceAutomation;
+                if (airingClock.ownsPrograms(owned) && !airingClock.ownsPrograms({
+                    ...channel, _channelId: current._channelId, _sourceAutomation: automation,
+                })) {
+                    automation.active.detached = true;
+                    automation.airedRevision = uuid();
+                }
+                current._sourceAutomation = clone(automation);
+            }
+            if (!current && recoveryId) {
+                const recovered = await this.deletedChannelState(recoveryId);
+                sources = recovered._followedSources;
+                automation = recovered._sourceAutomation;
+            }
+            if (Object.prototype.hasOwnProperty.call(options, 'sourceState')) sources = options.sourceState;
+            if (Object.prototype.hasOwnProperty.call(options, 'automationState')) automation = options.automationState;
+            delete channel._followedSources;
+            delete channel._sourceAutomation;
+            if (sources !== undefined && sources !== null) channel._followedSources = clone(sources);
+            if (automation !== undefined && automation !== null) channel._sourceAutomation = clone(automation);
+        }
+        if (!channel && current && current._sourceAutomation) {
+            airingClock.settle(current, options.clockNow === undefined ? this.now() : options.clockNow,
+                channelCache.getPlaybackLease(oldNumber));
+        }
         if (channel) {
             channel._channelId = identity.id || recoveryId || uuid();
             channel._revision = options.runtime ? identity.revision || uuid() : uuid();
@@ -160,6 +198,10 @@ class ChannelRecovery {
             });
         };
         if (current && !record.versions.length) await addVersion(current, identity.revision);
+        if (!channel && current && current._sourceAutomation) {
+            const revision = uuid();
+            await addVersion({ ...current, _revision: revision }, revision);
+        }
         if (channel) await addVersion(channel, channel._revision);
         record.number = number;
         record.deleted = channel == null;
@@ -245,6 +287,16 @@ class ChannelRecovery {
 
     record(id) {
         return typeof id === 'string' && Object.hasOwn(this.catalog, id) ? this.catalog[id] : null;
+    }
+
+    async deletedChannelState(id) {
+        // The caller already owns run's mutation lock; do not acquire it again.
+        const record = this.record(id);
+        if (!record || !record.deleted) throw conflict();
+        const entry = record.versions.at(-1);
+        const channel = entry && await readJson(path.join(this.folder, entry.file), null);
+        if (!channel) throw new Error('The latest deleted-channel recovery state is unavailable.');
+        return channel;
     }
 
     async deleted() {

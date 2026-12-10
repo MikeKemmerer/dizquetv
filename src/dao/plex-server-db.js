@@ -1,6 +1,7 @@
 
 //hmnn this is more of a "PlexServerService"...
 const ICON_REGEX = /https?:\/\/.*(\/library\/metadata\/\d+\/thumb\/\d+).X-Plex-Token=.*/;
+const { randomUUID } = require('crypto');
 
 const ICON_FIELDS = ["icon", "showIcon", "seasonIcon", "episodeIcon"];
 
@@ -123,6 +124,17 @@ class PlexServerDB
         return this.db['plex-servers'].find( { name: name} ).length > 0;
     }
 
+    getSourceConnection(id) {
+        const matches = this.db['plex-servers'].find({ _id: id });
+        if (matches.length !== 1) return null;
+        const server = { ...matches[0] };
+        if (!server._sourceAccessId) {
+            server._sourceAccessId = randomUUID();
+            this.db['plex-servers'].update({ _id: id }, { _sourceAccessId: server._sourceAccessId });
+        }
+        return server;
+    }
+
     async updateServer(server) {
         let name = server.name;
         if (typeof(name) === 'undefined') {
@@ -148,6 +160,8 @@ class PlexServerDB
             arGuide: arGuide,
             arChannels: arChannels,
             index: s.index,
+            _sourceAccessId: server.uri === s.uri && server.accessToken === s.accessToken
+                ? s._sourceAccessId || randomUUID() : randomUUID(),
         }
         this.normalizeServer(newServer);
 

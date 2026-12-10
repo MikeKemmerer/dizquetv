@@ -14,8 +14,8 @@ const movie = {
     Media: [{ Part: [{ key: '/synthetic/media', file: '/synthetic/film.mkv' }] }]
 }
 
-async function assertTextContrast(locator) {
-    const ratio = await locator.evaluate(element => {
+async function assertTextContrast(locator, property = 'color', minimum = 4.5) {
+    const ratio = await locator.evaluate((element, property) => {
         const context = document.createElement('canvas').getContext('2d')
         function luminance(color) {
             context.fillStyle = color
@@ -26,12 +26,12 @@ async function assertTextContrast(locator) {
             })
             return values[0] * 0.2126 + values[1] * 0.7152 + values[2] * 0.0722
         }
-        const foreground = luminance(getComputedStyle(element).color)
+        const foreground = luminance(getComputedStyle(element)[property])
         const background = element.classList.contains('btn-primary')
             ? luminance(getComputedStyle(element).backgroundColor) : 1
         return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05)
-    })
-    assert(ratio >= 4.5, `New status or action text has insufficient contrast: ${ratio}`)
+    }, property)
+    assert(ratio >= minimum, `New status or control ${property} has insufficient contrast: ${ratio}`)
 }
 
 async function run() {
@@ -50,6 +50,7 @@ async function run() {
     const pageErrors = []
     let externalRevision = 0
     let updateMode = 'current'
+    let sourceMode = 'disabled', failSourceSave = false, sourceChecks = 0
     let releaseLogo
     const delayedLogo = new Promise(resolve => { releaseLogo = resolve })
     try {
@@ -79,6 +80,35 @@ async function run() {
                 if (pathname === '/api/instance') return send(200, {
                     id: 'synthetic-instance', name: 'Synthetic test instance', version: '2.0.0-beta.8',
                 })
+                const sourcePath = pathname.match(/^\/api\/channel-sources\/(\d+)(?:\/([^/]+)\/check)?$/)
+                if (sourcePath) {
+                    if (sourceMode === 'disabled') return send(503, { error: 'SOURCE_API_DISABLED' })
+                    if (sourceMode === 'offline') return send(503, { error: 'SOURCE_UNAVAILABLE' })
+                    if (req.method !== (sourcePath[2] ? 'POST' : 'GET')) {
+                        unexpected.push(`${req.method} ${pathname}: unexpected source mutation`)
+                        return send(405, {})
+                    }
+                    const number = Number(sourcePath[1]), channel = channels.get(number)
+                    if (!channel) return send(404, { error: 'SOURCE_NOT_FOUND' })
+                    if (sourcePath[2]) {
+                        let text = ''
+                        for await (const chunk of req) text += chunk
+                        const { expected } = JSON.parse(text)
+                        if (expected.revision !== `revision-${writes.length}-${externalRevision}`) return send(409, { error: 'SOURCE_CONFLICT' })
+                        sourceChecks++; externalRevision++
+                        return send(200, { sourceId: sourcePath[2], added: 2 })
+                    }
+                    return send(200, {
+                        id: `synthetic-${number}`, revision: `revision-${writes.length}-${externalRevision}`, instance: 'synthetic-instance',
+                        sources: (channel._followedSources?.sources || []).map(source => ({
+                            ...source, initialized: sourceChecks > 0, checking: false,
+                            lastAttempt: sourceChecks ? 1704067200000 : null, lastSuccess: sourceChecks ? 1704067200000 : null,
+                            nextCheckAt: null, counts: { imported: sourceChecks * 2, queued: sourceChecks * 2, unaired: sourceChecks * 2 },
+                        })), automation: { configured: Boolean(channel._sourceAutomation),
+                            enabled: Boolean(channel._sourceAutomation?.enabled), waitingForSources: !sourceChecks,
+                            pending: null },
+                    })
+                }
                 const editorPath = pathname.match(/^\/api\/channel-editor\/(\d+)$/)
                 if (editorPath) {
                     const number = Number(editorPath[1]), channel = channels.get(number) || null
@@ -91,6 +121,10 @@ async function run() {
                 })
                 if (pathname === '/api/channel-recovery/synthetic-7/saved-fixture') return send(200, {
                     ...channels.get(7), name: 'Historical synthetic channel',
+                    ...(channels.get(7)._sourceAutomation ? { _sourceAutomation: {
+                        ...channels.get(7)._sourceAutomation,
+                        recipe: { ...channels.get(7)._sourceAutomation.recipe, seed: 'Historical recipe is not current' },
+                    } } : {}),
                 })
                 if (pathname === '/api/version') return send(200, {
                     dizquetv: '2.0.0-beta.999', nodejs: 'v24.11.0', ffmpeg: '7.1',
@@ -123,7 +157,7 @@ async function run() {
                 if (pathname === '/api/ffmpeg-settings') return send(200, { targetResolution: '1920x1080' })
                 if (pathname === '/api/fillers') return send(200, [])
                 if (pathname === '/api/plex-servers') {
-                    return send(200, [{ name: 'Synthetic Plex', uri: origin, accessToken: syntheticToken }])
+                    return send(200, [{ _id: 'synthetic-record', name: 'Synthetic Plex', uri: origin, accessToken: syntheticToken }])
                 }
                 if ((pathname === '/api/channel' || pathname === '/api/channel-editor') && ['POST', 'PUT'].includes(req.method)) {
                     let body = ''
@@ -137,8 +171,22 @@ async function run() {
                         payload.expected.revision !== `revision-${writes.length}-${externalRevision}`) {
                         return send(409, { error: 'Synthetic newer saved revision' })
                     }
+                    if (payload.sourceEdits) {
+                        if (failSourceSave) { failSourceSave = false; return send(500, { error: 'SOURCE_OPERATION_FAILED' }) }
+                        const previous = channels.get(Number(channel._originalChannelNumber ?? channel.number))
+                        const sources = structuredClone(previous?._followedSources?.sources || [])
+                        for (const addition of payload.sourceEdits.add) sources.push({
+                            ...addition.source, id: addition.id, paused: false, imported: [], queue: [], seeded: [], catalog: [],
+                        })
+                        for (const pause of payload.sourceEdits.pause) sources.find(source => source.id === pause.id).paused = pause.paused
+                        channel._followedSources = { version: 1, sources }
+                        channel._sourceAutomation = { ...previous?._sourceAutomation,
+                            recipe: payload.sourceEdits.recipe || previous?._sourceAutomation?.recipe,
+                            enabled: payload.sourceEdits.enabled ?? previous?._sourceAutomation?.enabled,
+                            horizonDays: payload.sourceEdits.horizonDays ?? previous?._sourceAutomation?.horizonDays }
+                    }
                     writes.push({ method: pathname === '/api/channel-editor' ? payload.expected.id ? 'PUT' : 'POST' : req.method,
-                        channel: structuredClone(channel) })
+                        channel: structuredClone(channel), ...(payload.sourceEdits ? { sourceEdits: structuredClone(payload.sourceEdits) } : {}) })
                     if (channel._originalChannelNumber !== undefined && Number(channel._originalChannelNumber) !== Number(channel.number)) {
                         channels.delete(Number(channel._originalChannelNumber))
                     }
@@ -172,8 +220,10 @@ async function run() {
                     })
                 }
                 const plex = {
-                    '/library/sections': { Directory: [{ key: '1', title: 'Synthetic Movies', composite: '/art', type: 'movie' }] },
+                    '/library/sections': { Directory: [{ key: '1', title: 'Synthetic Movies', composite: '/art', type: 'movie' },
+                        ...(sourceMode === 'disabled' ? [] : [{ key: '2', title: 'Synthetic Series', type: 'show' }])] },
                     '/library/sections/1/genre': { Directory: [] },
+                    '/library/sections/2/genre': { Directory: [] },
                     '/playlists': { Metadata: [] },
                     '/library/sections/1/all': { librarySectionID: '1', viewGroup: 'movie', Metadata: [movie] },
                     '/library/sections/1/collections': { Metadata: [] }
@@ -257,6 +307,7 @@ async function run() {
         assert.equal(writes[0].channel.programs[0].title, movie.title)
         assert.equal(writes[0].channel.programs[0].serverKey, 'Synthetic Plex')
         assert.equal(writes[0].channel.programs[0].file, '/synthetic/film.mkv')
+        assert.equal(writes[0].sourceEdits, undefined, 'Add once unexpectedly saved a Follow')
 
         await page.reload()
         await page.getByRole('button', { name: 'Synthetic Channel', exact: true }).click()
@@ -873,6 +924,10 @@ async function run() {
             '/library/sections', '/library/sections/1/genre', '/playlists',
             '/library/sections/1/all', '/library/sections/1/collections'
         ])
+        await require('./source-browser')({ context, origin, writes, channels, syntheticToken, assertTextContrast,
+            setMode: mode => { sourceMode = mode },
+            failSave: () => { failSourceSave = true },
+            checks: () => sourceChecks })
         assert.deepEqual(unexpected, [])
         assert.deepEqual(blocked, [])
         assert.deepEqual(pageErrors, [])

@@ -47,11 +47,15 @@ class PlexPlayer {
         let ffmpegSettings = this.context.ffmpegSettings;
         let db = this.context.db;
         let channel = this.context.channel;
-        let server = db['plex-servers'].find( { 'name': lineupItem.serverKey } );
+        const sourceRef = lineupItem._sourceRef;
+        let server = db['plex-servers'].find(sourceRef ? { _id: sourceRef.connectionId } : { name: lineupItem.serverKey });
+        if (sourceRef && (server.length !== 1 || server[0]._sourceAccessId !== sourceRef.accessId)) {
+            throw Error('The followed-source connection authorization has changed.');
+        }
         if (server.length == 0) {
             throw Error(`Unable to find server "${lineupItem.serverKey}" specified by program.`);
         }
-        server = server[0];
+        server = { ...server[0] };
         if (server.uri.endsWith("/")) {
             server.uri = server.uri.slice(0, server.uri.length - 1);
         }
@@ -88,6 +92,7 @@ class PlexPlayer {
             streamStats.duration = lineupItem.streamDuration;
 
             let emitter = new EventEmitter();
+            let failed = false;
             //setTimeout( () => {
                 let ff = await ffmpeg.spawnStream(stream.streamUrl, stream.streamStats, streamStart, streamDuration, watermark, lineupItem.type); // Spawn the ffmpeg process
                 ff.pipe(outStream,  {'end':false} );
@@ -96,12 +101,13 @@ class PlexPlayer {
 
             
             ffmpeg.on('end', () => {
-                emitter.emit('end');
+                emitter.emit('end', { successful: !failed });
             });
             ffmpeg.on('close', () => {
                 emitter.emit('close');
             });
             ffmpeg.on('error', async (err) => {
+                failed = true;
                 console.log("Replacing failed stream with error stream");
                 ff.unpipe(outStream);
                 ffmpeg.removeAllListeners('data');
@@ -114,7 +120,7 @@ class PlexPlayer {
                     emitter.emit('close');
                 });
                 ffmpeg.on('end', () => {
-                    emitter.emit('end');
+                    emitter.emit('end', { successful: false });
                 });
                 ffmpeg.on('error', (err) => {
                     emitter.emit('error', err );

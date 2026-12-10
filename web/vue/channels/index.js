@@ -126,7 +126,7 @@ module.exports = {
             }
         }
 
-        async function onChannelConfigDone(channel) {
+        async function onChannelConfigDone(channel, sourceEdits) {
             if (disposed || state.busy || !state.editorVisible) return
             if (channel == null) {
                 state.editorVisible = false
@@ -138,10 +138,12 @@ module.exports = {
             try {
                 const payload = clone(channel)
                 if (state.editorContext && dependency('dizquetv').saveChannelEditor) {
-                    await dependency('dizquetv').saveChannelEditor(payload, clone(state.editorContext))
+                    await dependency('dizquetv').saveChannelEditor(payload, clone(state.editorContext), sourceEdits)
                 } else if (originalNumber === undefined) {
+                    if (sourceEdits) throw new Error('Followed sources require the revision-checked editor API.')
                     await dependency('dizquetv').addChannel(payload)
                 } else {
+                    if (sourceEdits) throw new Error('Followed sources require the revision-checked editor API.')
                     await dependency('dizquetv').updateChannel(payload)
                     savedNumbers.set(String(payload.number), payload.number)
                     for (const [key, number] of savedNumbers) {

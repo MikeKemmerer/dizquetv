@@ -381,7 +381,7 @@ function run() {
         const click = async label => {
             const button = findButton(integrationRoot, label)
             assert(button, `missing ${label} button`)
-            button.props.onClick()
+            await button.props.onClick()
             await nextTick()
         }
         await click('Tools')

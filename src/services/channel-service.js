@@ -1,6 +1,7 @@
 const events = require('events')
 const channelCache = require("../channel-cache");
-const { ChannelRecovery } = require('./channel-recovery');
+const { ChannelRecovery, conflict } = require('./channel-recovery');
+const airingClock = require('./source-airing-clock');
 
 function channelNumber(value) {
     if (typeof value === 'string') {
@@ -21,15 +22,61 @@ function invalidChannelNumber() {
 
 class ChannelService extends events.EventEmitter {
 
-    constructor(channelDB) {
+    constructor(channelDB, options) {
         super();
         this.channelDB = channelDB;
         this.onDemandService = null;
-        this.recovery = channelDB.folder ? new ChannelRecovery(channelDB) : null;
+        this.recovery = channelDB.folder ? new ChannelRecovery(channelDB, options) : null;
     }
 
     setOnDemandService(onDemandService) {
         this.onDemandService = onDemandService;
+    }
+
+    async updateSourceState(number, update, expected) {
+        number = channelNumber(number);
+        if (!this.recovery) throw new Error('Followed sources require durable channel storage.');
+        return this.recovery.run(async () => {
+            const current = await this.channelDB.getChannel(number);
+            if (!current) { const error = new Error('Channel not found'); error.code = 'ENOENT'; throw error; }
+            const identity = { ...this.recovery.identity(current), instance: this.recovery.instance };
+            if (expected && (expected.id !== identity.id || expected.revision !== identity.revision ||
+                expected.instance !== identity.instance)) throw conflict();
+            const state = await update(JSON.parse(JSON.stringify(current)), identity);
+            const channel = await this.recovery.commit(number, current, { expected: identity, sourceState: state });
+            // Queue discovery is not a schedule edit: do not flush a viewer's
+            // cached playhead, run on-demand fixups or emit a playback update.
+            channelCache.saveChannelConfig(number, channel, { preservePlayback: true });
+            return channel;
+        }).catch(error => { channelCache.invalidateChannelConfig(number); throw error; });
+    }
+
+    async updateAutomationState(number, update, { expected, configuration = false, notify = false, clockNow } = {}) {
+        number = channelNumber(number);
+        if (!this.recovery) throw new Error('Source automation requires durable channel storage.');
+        return this.recovery.run(async () => {
+            const current = await this.channelDB.getChannel(number);
+            if (!current) { const error = new Error('Channel not found'); error.code = 'ENOENT'; throw error; }
+            const identity = { ...this.recovery.identity(current), instance: this.recovery.instance };
+            if (expected && (expected.id !== identity.id || expected.revision !== identity.revision ||
+                expected.instance !== identity.instance)) throw conflict();
+            const clockChanged = airingClock.settle(current,
+                clockNow === undefined ? this.recovery.now() : clockNow, channelCache.getPlaybackLease(number));
+            const result = await update(JSON.parse(JSON.stringify(current)), identity);
+            if (!result && !clockChanged) return current;
+            if (result && result.patch && Object.keys(result.patch).some(key => !['startTime', 'programs', 'onDemand'].includes(key))) {
+                throw new Error('Unsupported source automation channel patch.');
+            }
+            const channel = result && result.patch ? cleanUpChannel({ ...current, ...result.patch }) : current;
+            const saved = await this.recovery.commit(number, channel, {
+                expected: identity, runtime: !(result && configuration),
+                automationState: result ? result.state : current._sourceAutomation,
+            });
+            channelCache.saveChannelConfig(number, saved, { preservePlayback: true });
+            if (notify && result) this.emit('channel-update', { channelNumber: number, channel: saved,
+                ignoreOnDemand: true, preservePlayback: true });
+            return saved;
+        }).catch(error => { channelCache.invalidateChannelConfig(number); throw error; });
     }
 
     async saveChannel(number, channelJson, options) {
@@ -61,10 +108,13 @@ class ChannelService extends events.EventEmitter {
             this.onDemandService.fixupChannelBeforeSave( channel, previousChannel, previousNumber );
         }
         if (this.recovery) {
+            const configuration = options && options.sourceConfiguration
+                ? await options.sourceConfiguration(channel, originalNumber) : {};
             channel = await this.recovery.commit(number, channel, {
                 originalNumber: options && options.atomicRenumber ? originalNumber : number,
                 expected: options && options.expected,
                 runtime: options && options.ignoreOnDemand === true,
+                ...configuration,
             });
         } else await this.channelDB.saveChannel( number, channel );
         if (options && options.atomicRenumber && originalNumber !== number) channelCache.clear();

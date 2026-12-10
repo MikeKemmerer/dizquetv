@@ -151,6 +151,7 @@ function createClient({ request: $http, browserWindow: $window, startInterval, c
                     playlists.push({
                         title: res.Metadata[i].title,
                         key: res.Metadata[i].key,
+                        playlistType: res.Metadata[i].playlistType,
                         icon: `${server.uri}${res.Metadata[i].composite}?X-Plex-Token=${server.accessToken}`,
                         duration: res.Metadata[i].duration
                     })

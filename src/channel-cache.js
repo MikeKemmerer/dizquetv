@@ -1,6 +1,7 @@
 const SLACK = require('./constants').SLACK;
 
 let cache = {};
+let playbackLeases = {};
 
 let fillerPlayTimeCache = {};
 let configCache = {};
@@ -51,15 +52,17 @@ async function getAllChannels(channelDB) {
 }
 
 
-function saveChannelConfig(number, channel ) {
+function saveChannelConfig(number, channel, { preservePlayback = false } = {}) {
     configCache[number] = [channel];
+    if (!preservePlayback) delete playbackLeases[number];
     
     // flush the item played cache for the channel and any channel in its
     // redirect chain
-    if (typeof(cache[number]) !== 'undefined') {
+    if (!preservePlayback && typeof(cache[number]) !== 'undefined') {
         let lineupItem = cache[number].lineupItem;
         for (let i = 0; i < lineupItem.redirectChannels.length; i++) {
             delete cache[ lineupItem.redirectChannels[i].number ];
+            delete playbackLeases[lineupItem.redirectChannels[i].number];
         }
         delete cache[number];
 
@@ -67,7 +70,12 @@ function saveChannelConfig(number, channel ) {
     numbers = null;
 }
 
-function getCurrentLineupItem(channelId, t1) {
+function invalidateChannelConfig(number) {
+    delete configCache[number];
+    numbers = null;
+}
+
+function getCurrentLineupItem(channelId, t1, { exactBoundaries = false } = {}) {
     if (typeof(cache[channelId]) === 'undefined') {
         return null;
     }
@@ -94,16 +102,36 @@ function getCurrentLineupItem(channelId, t1) {
     lineupItem.start += diff;
     if (typeof(lineupItem.streamDuration)!=='undefined') {
         lineupItem.streamDuration -= diff;
-        if (lineupItem.streamDuration < SLACK) { //let's not waste time playing some loose seconds
+        if (lineupItem.streamDuration < (exactBoundaries ? 1 : SLACK)) { //let's not waste time playing some loose seconds
             return null;
         }
     }
-    if(lineupItem.start + SLACK > lineupItem.duration) {
+    if(lineupItem.start + (exactBoundaries ? 1 : SLACK) > lineupItem.duration) {
         return null;
     }
     return lineupItem;
 }
 
+function getPlaybackDeadline(channelId) {
+    const lease = getPlaybackLease(channelId);
+    return lease ? lease.deadline : rawPlaybackDeadline(channelId);
+}
+
+function rawPlaybackDeadline(channelId) {
+    const recorded = cache[channelId];
+    if (!recorded) return null;
+    const item = recorded.lineupItem;
+    const remaining = Math.min(item.duration - item.start,
+        item.streamDuration === undefined ? Infinity : item.streamDuration);
+    return Number.isFinite(remaining) && remaining > 0 ? recorded.t0 + remaining : null;
+}
+
+function getPlaybackLease(channelId) {
+    const entries = playbackLeases[channelId] ? [...playbackLeases[channelId].values()] : [];
+    if (!entries.length) return null;
+    const longest = entries.reduce((a, b) => a.deadline >= b.deadline ? a : b);
+    return JSON.parse(JSON.stringify({ ...longest, entries }));
+}
 function getProgramKey(program) {
     let serverKey = "!unknown!";
     if (typeof(program.serverKey) !== 'undefined') {
@@ -164,21 +192,35 @@ function recordPlayback(programPlayTime, channelId, t0, lineupItem) {
         t0: t0,
         lineupItem: lineupItem,
     }
+    const deadline = rawPlaybackDeadline(channelId);
+    if (deadline !== null) {
+        const leases = playbackLeases[channelId] || new Map();
+        for (const [key, lease] of leases) if (lease.deadline <= t0) leases.delete(key);
+        const ref = lineupItem._sourceRef, key = ref ? `${ref.generation}:${ref.entry}` : '!unowned';
+        if (!leases.has(key) || deadline >= leases.get(key).deadline) {
+            leases.set(key, { deadline, ref: ref ? { ...ref } : null });
+        }
+        playbackLeases[channelId] = leases;
+    }
 }
 
 function clearPlayback(channelId) {
     delete cache[channelId];
+    delete playbackLeases[channelId];
 }
 
 function clear() {
     //it's not necessary to clear the playback cache and it may be undesirable
     configCache = {};
     cache = {};
+    playbackLeases = {};
     numbers = null;
 }
 
 module.exports = {
     getCurrentLineupItem: getCurrentLineupItem,
+    getPlaybackDeadline: getPlaybackDeadline,
+    getPlaybackLease: getPlaybackLease,
     recordPlayback: recordPlayback,
     clear: clear,
     getProgramLastPlayTime: getProgramLastPlayTime,
@@ -186,6 +228,7 @@ module.exports = {
     getAllNumbers: getAllNumbers,
     getChannelConfig: getChannelConfig,
     saveChannelConfig: saveChannelConfig,
+    invalidateChannelConfig: invalidateChannelConfig,
     getFillerLastPlayTime: getFillerLastPlayTime,
     clearPlayback: clearPlayback,
 }

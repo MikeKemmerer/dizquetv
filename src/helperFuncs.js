@@ -26,7 +26,7 @@ const CHANNEL_CONTEXT_KEYS = [
 
 module.exports.random = random;
 
-function getCurrentProgramAndTimeElapsed(date, channel) {
+function getCurrentProgramAndTimeElapsed(date, channel, { exactBoundaries = false } = {}) {
     let channelStartTime = (new Date(channel.startTime)).getTime();
     if (channelStartTime > date) {
         let t0 = date;
@@ -47,7 +47,7 @@ function getCurrentProgramAndTimeElapsed(date, channel) {
         let program = channel.programs[y]
         if (timeElapsed - program.duration < 0) {
             currentProgramIndex = y
-            if ( (program.duration > 2*SLACK) && (timeElapsed > program.duration - SLACK) ) {
+            if ( !exactBoundaries && (program.duration > 2*SLACK) && (timeElapsed > program.duration - SLACK) ) {
                 timeElapsed = 0;
                 currentProgramIndex = (y + 1) % channel.programs.length;
             }
@@ -172,7 +172,8 @@ function createLineup(programPlayTime, obj, channel, fillers, isFirst) {
                         streamDuration: activeProgram.duration - timeElapsed,
                         beginningOffset: beginningOffset,
                         duration: activeProgram.duration,
-                        serverKey: activeProgram.serverKey
+                        serverKey: activeProgram.serverKey,
+                        ...(activeProgram._sourceRef ? { _sourceRef: { ...activeProgram._sourceRef } } : {})
     } ];
 }
 
