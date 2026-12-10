@@ -117,9 +117,8 @@ function createShell(options) {
                             `${instance.value.name} | ${instance.value.version} | ${instance.value.id.slice(0, 8)}`) : null,
                         h('div', { class: 'action-group community-links' }, [
                             ...[
-                                ['https://github.com/vexorian/dizquetv', 'Git Repository', 'fab fa-github text-sm'],
-                                ['https://www.reddit.com/r/dizqueTV', 'Subreddit', 'fab fa-reddit'],
-                                ['https://discord.gg/bgD9XdDvZE', 'Discord', 'fab fa-discord']
+                                ['https://github.com/MikeKemmerer/dizquetv', 'Git Repository', 'fab fa-github text-sm'],
+                                ['https://www.reddit.com/r/dizqueTV', 'Subreddit', 'fab fa-reddit']
                             ].map(([href, title, icon]) =>
                                 h('a', { href, title, 'aria-label': title }, [h('span', { class: icon, 'aria-hidden': 'true' })]))
                         ])

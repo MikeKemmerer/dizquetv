@@ -192,6 +192,11 @@ async function run() {
             assert(text(root).includes('translated:topMenu.guide'))
             assert(nodes(root).some(n => n.props && n.props.href === '#!/filler'))
             assert(nodes(root).some(n => n.props && n.props.href === '/api/channels.m3u'))
+            const community = nodes(root).find(n => n.props?.class?.includes('community-links'))
+            assert.deepStrictEqual(nodes(community).filter(n => n.tag === 'a').map(n => [n.props.href, n.props['aria-label']]), [
+                ['https://github.com/MikeKemmerer/dizquetv', 'Git Repository'],
+                ['https://www.reddit.com/r/dizqueTV', 'Subreddit']
+            ])
             assert.strictEqual(sources.length, 1)
             assert.strictEqual(sources[0].url, 'api/events')
             sources[0].handlers.xmltv({ data: JSON.stringify({ level: 'info', message: 'synthetic toast' }) })
