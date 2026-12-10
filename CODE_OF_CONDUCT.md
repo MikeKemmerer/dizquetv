@@ -41,10 +41,6 @@ We agree to restrict the following behaviors in our community. Instances, threat
 3. **Promotional materials**. Sharing marketing or other commercial content in a way that is outside the norms of the community.
 4. **Irresponsible communication.** Failing to responsibly present content which includes, links or describes any other restricted behaviors.
 
-## 'AI' policy
-
-See [AI_POLICY.md](AI_POLICY.md)
-
 ## Reporting an Issue
 
 Tensions can occur between community members even when they are trying their best to collaborate. Not every conflict represents a code of conduct violation, and this Code of Conduct reinforces encouraged behaviors and norms that can help avoid conflicts and minimize harm.
@@ -55,7 +51,7 @@ reported by contacting the project team at vexorian@gmail.com
 ## Attribution
 
 This Code of Conduct is adapted from the [Contributor Covenant][homepage], version 3.0,
-available at https://www.contributor-covenant.org/version/1/4/code-of-conduct.html . The AI policy is a modification.
+available at https://www.contributor-covenant.org/version/1/4/code-of-conduct.html .
 
 [homepage]: https://www.contributor-covenant.org
 
