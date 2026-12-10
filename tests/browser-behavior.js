@@ -14,6 +14,26 @@ const movie = {
     Media: [{ Part: [{ key: '/synthetic/media', file: '/synthetic/film.mkv' }] }]
 }
 
+async function assertTextContrast(locator) {
+    const ratio = await locator.evaluate(element => {
+        const context = document.createElement('canvas').getContext('2d')
+        function luminance(color) {
+            context.fillStyle = color
+            context.fillRect(0, 0, 1, 1)
+            const values = [...context.getImageData(0, 0, 1, 1).data].slice(0, 3).map(value => {
+                value /= 255
+                return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+            })
+            return values[0] * 0.2126 + values[1] * 0.7152 + values[2] * 0.0722
+        }
+        const foreground = luminance(getComputedStyle(element).color)
+        const background = element.classList.contains('btn-primary')
+            ? luminance(getComputedStyle(element).backgroundColor) : 1
+        return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05)
+    })
+    assert(ratio >= 4.5, `New status or action text has insufficient contrast: ${ratio}`)
+}
+
 async function run() {
     // Chromium and Playwright get an owned scratch directory and never touch app data.
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dizquetv-browser-test-'))
@@ -28,6 +48,8 @@ async function run() {
     const unexpected = []
     const blocked = []
     const pageErrors = []
+    let externalRevision = 0
+    let updateMode = 'current'
     let releaseLogo
     const delayedLogo = new Promise(resolve => { releaseLogo = resolve })
     try {
@@ -54,6 +76,39 @@ async function run() {
                 if (pathname === '/bundle.js') return send(200, bundle.outputFiles[0].contents, 'text/javascript')
                 if (pathname === '/version.js') return send(200, '', 'text/javascript')
                 if (pathname === '/api/events') { res.writeHead(204); return res.end() }
+                if (pathname === '/api/instance') return send(200, {
+                    id: 'synthetic-instance', name: 'Synthetic test instance', version: '2.0.0-beta.8',
+                })
+                const editorPath = pathname.match(/^\/api\/channel-editor\/(\d+)$/)
+                if (editorPath) {
+                    const number = Number(editorPath[1]), channel = channels.get(number) || null
+                    return send(200, { channel, id: channel ? `synthetic-${number}` : null,
+                        revision: channel ? `revision-${writes.length}-${externalRevision}` : null, instance: 'synthetic-instance' })
+                }
+                if (pathname === '/api/channel-recovery') return send(200, [])
+                if (/^\/api\/channel-recovery\/[^/]+$/.test(pathname)) return send(200, {
+                    versions: [{ revision: 'saved-fixture', savedAt: '2024-01-01T00:00:00Z', name: 'Historical synthetic channel', programs: 1 }],
+                })
+                if (pathname === '/api/channel-recovery/synthetic-7/saved-fixture') return send(200, {
+                    ...channels.get(7), name: 'Historical synthetic channel',
+                })
+                if (pathname === '/api/version') return send(200, {
+                    dizquetv: '2.0.0-beta.999', nodejs: 'v24.11.0', ffmpeg: '7.1',
+                })
+                if (pathname === '/api/version/updates') {
+                    if (updateMode === 'error') return send(503, { error: 'Synthetic provider failure' })
+                    if (url.searchParams.get('refresh') === '1') updateMode = 'stale'
+                    return send(200, { checkedAt: 1704067200000, failed: updateMode === 'stale', rows: [
+                        { name: 'dizqueTV', installed: '2.0.0-beta.999', latest: '2.0.0-beta.1000', status: 'update',
+                            url: 'https://github.com/MikeKemmerer/dizquetv/releases' },
+                        { name: 'Node.js', status: 'managed' }, { name: 'FFmpeg', status: 'managed' },
+                        { name: 'synthetic-ranged-package', installed: '1.0.0', latest: '1.1.0',
+                            status: updateMode === 'stale' ? 'failed' : 'update', stale: updateMode === 'stale',
+                            checkedAt: 1704067100000, detail: updateMode === 'stale' ? 'Synthetic provider rate limit' : '',
+                            required: '^1.0.0', url: 'https://www.npmjs.com/package/synthetic-ranged-package' },
+                        { name: 'synthetic-fixed-package', status: 'managed' },
+                    ] })
+                }
                 const logo = pathname.match(/^\/synthetic-logo\/(portrait|wide|square|delayed|broken)\.svg$/)
                 if (logo) {
                     if (logo[1] === 'broken') return send(404, '')
@@ -70,14 +125,23 @@ async function run() {
                 if (pathname === '/api/plex-servers') {
                     return send(200, [{ name: 'Synthetic Plex', uri: origin, accessToken: syntheticToken }])
                 }
-                if (pathname === '/api/channel' && ['POST', 'PUT'].includes(req.method)) {
+                if ((pathname === '/api/channel' || pathname === '/api/channel-editor') && ['POST', 'PUT'].includes(req.method)) {
                     let body = ''
                     for await (const chunk of req) {
                         body += chunk
                         if (body.length > 1000000) throw new Error('Request body too large')
                     }
-                    const channel = JSON.parse(body)
-                    writes.push({ method: req.method, channel: structuredClone(channel) })
+                    const payload = JSON.parse(body)
+                    const channel = pathname === '/api/channel-editor' ? payload.channel : payload
+                    if (pathname === '/api/channel-editor' && payload.expected.id &&
+                        payload.expected.revision !== `revision-${writes.length}-${externalRevision}`) {
+                        return send(409, { error: 'Synthetic newer saved revision' })
+                    }
+                    writes.push({ method: pathname === '/api/channel-editor' ? payload.expected.id ? 'PUT' : 'POST' : req.method,
+                        channel: structuredClone(channel) })
+                    if (channel._originalChannelNumber !== undefined && Number(channel._originalChannelNumber) !== Number(channel.number)) {
+                        channels.delete(Number(channel._originalChannelNumber))
+                    }
                     channels.set(Number(channel.number), structuredClone(channel))
                     return send(200, channel)
                 }
@@ -474,6 +538,52 @@ async function run() {
             }
         }
         await page.setViewportSize({ width: 1920, height: 900 })
+        await toolsEditor.getByLabel('Find in programming').fill('Synthetic Film 999')
+        await toolsEditor.getByRole('button', { name: 'Next', exact: true }).click()
+        assert((await toolsEditor.locator('[data-program-index]:focus .title').textContent()).includes('Synthetic Film 999'))
+        await toolsEditor.getByLabel('Find in programming').fill('')
+        await page.evaluate(() => {
+            window.originalRandom = Math.random
+            window.previewRandomCalls = 0
+            Math.random = () => { window.previewRandomCalls++; return 0 }
+        })
+        await toolsEditor.getByRole('button', { name: 'Random Shuffle', exact: true }).click()
+        const randomReview = page.getByRole('dialog', { name: 'Random Shuffle', exact: true })
+        await randomReview.waitFor()
+        assert.equal(await randomReview.getByRole('button', { name: 'Keep editing', exact: true })
+            .evaluate(element => element === document.activeElement), true, 'Preview did not focus the safe action')
+        await randomReview.getByRole('button', { name: 'Keep editing', exact: true }).click()
+        await randomReview.waitFor({ state: 'hidden' })
+        assert.equal(await toolsEditor.getByRole('button', { name: 'Random Shuffle', exact: true })
+            .evaluate(element => element === document.activeElement), true, 'Closing a preview lost invoker focus')
+        await toolsEditor.getByRole('button', { name: 'Random Shuffle', exact: true }).click()
+        await randomReview.waitFor()
+        await assertTextContrast(randomReview.getByRole('button', { name: 'Apply to draft', exact: true }))
+        const previewRandomCalls = await page.evaluate(() => window.previewRandomCalls)
+        assert(previewRandomCalls >= 1000)
+        assert((await randomReview.locator('ol').textContent()).includes('Synthetic Film 1'))
+        await page.evaluate(() => { Math.random = () => { window.previewRandomCalls++; return 0.99 } })
+        await randomReview.getByRole('button', { name: 'Apply to draft', exact: true }).click()
+        assert.equal(await page.evaluate(() => window.previewRandomCalls), previewRandomCalls,
+            'Applying a randomized preview reran its random calculation')
+        await page.getByText('Unsaved changes - draft saved in this browser', { exact: true }).waitFor()
+        const shuffled = await page.evaluate(async () => {
+            const db = await new Promise(resolve => {
+                const request = indexedDB.open('dizquetv-channel-drafts', 1)
+                request.onsuccess = () => resolve(request.result)
+            })
+            try {
+                return await new Promise(resolve => {
+                    const request = db.transaction('drafts').objectStore('drafts').getAll()
+                    request.onsuccess = () => resolve(request.result.find(draft =>
+                        draft.value.programs.length === 1000 && draft.value.programs[0].title === 'Synthetic Film 1')
+                        .value.programs.map(program => program.title))
+                })
+            } finally { db.close() }
+        })
+        assert.deepEqual(shuffled, Array.from({ length: 1000 }, (_, index) => `Synthetic Film ${(index + 1) % 1000}`))
+        await toolsEditor.getByRole('button', { name: 'Undo', exact: true }).click()
+        await page.evaluate(() => { Math.random = window.originalRandom; delete window.originalRandom })
         const replicas = toolsEditor.getByRole('group', { name: 'Replicate', exact: true })
             .getByLabel('Replicas', { exact: true })
         await replicas.fill('2')
@@ -483,8 +593,14 @@ async function run() {
         assert.equal(await replicate.evaluate(element => element === document.activeElement), true,
             'Tool parameter keyboard order no longer leads to its action')
         await page.keyboard.press('Enter')
+        const review = page.getByRole('dialog', { name: 'Replicate', exact: true })
+        await review.waitFor()
+        await toolsEditor.getByText('Total: 1000', { exact: true }).waitFor()
+        await review.getByRole('button', { name: 'Apply to draft', exact: true }).click()
         await toolsEditor.getByText('Total: 2000', { exact: true }).waitFor()
         await toolsEditor.getByRole('button', { name: 'Cancel', exact: true }).click()
+        await page.getByRole('dialog', { name: 'Keep your unsaved changes?' })
+            .getByRole('button', { name: 'Discard changes', exact: true }).click()
         await page.setViewportSize({ width: 320, height: 720 })
         assert.deepEqual(channels.get(7), savedToolChannel, 'Tool layout changes modified saved programming')
         assert.equal(writes.length, 2, 'Tool layout changes wrote channel data')
@@ -518,9 +634,166 @@ async function run() {
         const cancelBox = await cancel.boundingBox()
         assert(cancelBox.y >= 0 && cancelBox.y + cancelBox.height <= 720)
         await cancel.click()
+        await page.getByRole('dialog', { name: 'Keep your unsaved changes?' })
+            .getByRole('button', { name: 'Discard changes', exact: true }).click()
         assert.equal(writes.length, 2, 'Cancelling a phone edit changed saved data')
         await page.getByRole('button', { name: 'Synthetic Edited', exact: true }).waitFor()
         await assertFits(page)
+
+        await page.setViewportSize({ width: 1280, height: 720 })
+        await page.getByRole('button', { name: 'Synthetic Edited', exact: true }).click()
+        const recoverEditor = page.locator('.channel-editor-dialog')
+        await recoverEditor.getByRole('button', { name: 'Properties', exact: true }).click()
+        await recoverEditor.locator('#channelName').fill('Browser-only synthetic draft')
+        await page.getByText('Unsaved changes - draft saved in this browser', { exact: true }).waitFor()
+        const storedDrafts = await page.evaluate(async () => {
+            const db = await new Promise((resolve, reject) => {
+                const request = indexedDB.open('dizquetv-channel-drafts', 1)
+                request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error)
+            })
+            try {
+                return await new Promise((resolve, reject) => {
+                    const request = db.transaction('drafts').objectStore('drafts').getAll()
+                    request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error)
+                })
+            } finally { db.close() }
+        })
+        assert(storedDrafts.some(draft => draft.value.name === 'Browser-only synthetic draft'))
+        assert.equal(storedDrafts.length, 1, 'Save or Discard left an unrelated draft behind')
+        assert(!JSON.stringify(storedDrafts).includes(syntheticToken), 'Draft persistence stored a Plex credential')
+        await page.evaluate(() => { location.hash = '#!/guide' })
+        await page.getByRole('dialog', { name: 'Keep your unsaved changes?' })
+            .getByRole('button', { name: 'Return to editing', exact: true }).click()
+        await page.waitForFunction(() => location.hash === '#!/channels')
+        assert.equal(await recoverEditor.locator('#channelName').inputValue(), 'Browser-only synthetic draft')
+        await recoverEditor.getByRole('button', { name: 'Cancel', exact: true }).click()
+        await page.getByRole('dialog', { name: 'Keep your unsaved changes?' })
+            .getByRole('button', { name: 'Keep draft', exact: true }).click()
+        externalRevision++
+        await page.getByRole('button', { name: 'Synthetic Edited', exact: true }).click()
+        await recoverEditor.getByRole('button', { name: /^Recover drafts/ }).click()
+        await page.getByRole('dialog', { name: 'Browser drafts', exact: true })
+            .getByRole('button', { name: 'Compare draft', exact: true }).first().click()
+        await page.getByRole('dialog', { name: 'Recover browser draft', exact: true })
+            .getByRole('button', { name: 'Apply to draft', exact: true }).click()
+        await recoverEditor.getByRole('button', { name: 'Properties', exact: true }).click()
+        assert.equal(await recoverEditor.locator('#channelName').inputValue(), 'Browser-only synthetic draft')
+        await recoverEditor.getByRole('button', { name: 'Undo', exact: true }).click()
+        assert.equal(await recoverEditor.locator('#channelName').inputValue(), 'Synthetic Edited')
+        await recoverEditor.getByRole('button', { name: 'Redo', exact: true }).click()
+        await page.getByText('Unsaved changes - draft saved in this browser', { exact: true }).waitFor()
+        await recoverEditor.getByRole('button', { name: 'Update Channel', exact: true }).click()
+        await recoverEditor.getByRole('button', { name: 'Compare latest saved version', exact: true }).click()
+        const conflictReview = page.getByRole('dialog', { name: 'Review edits against newer saved version', exact: true })
+        await conflictReview.waitFor()
+        assert.equal(writes.length, 2, 'A stale draft overwrote the newer saved revision')
+        await conflictReview.getByRole('button', { name: 'Keep these edits against latest', exact: true }).click()
+        assert.equal(await recoverEditor.locator('#channelName').inputValue(), 'Browser-only synthetic draft')
+        await page.getByText('Unsaved changes - draft saved in this browser', { exact: true }).waitFor()
+        const otherTab = await context.newPage()
+        otherTab.on('pageerror', error => pageErrors.push(error.message))
+        await otherTab.goto(`${origin}/#!/channels`)
+        await otherTab.getByRole('button', { name: 'Synthetic Edited', exact: true }).click()
+        const otherEditor = otherTab.locator('.channel-editor-dialog')
+        await otherEditor.getByRole('button', { name: 'Properties', exact: true }).click()
+        await otherEditor.locator('#channelName').fill('Other tab preserved draft')
+        await otherTab.getByText('Unsaved changes - draft saved in this browser', { exact: true }).waitFor()
+        await page.getByText('Another browser draft exists.', { exact: false }).waitFor()
+        await otherEditor.getByRole('button', { name: 'Cancel', exact: true }).click()
+        await otherTab.getByRole('dialog', { name: 'Keep your unsaved changes?' })
+            .getByRole('button', { name: 'Keep draft', exact: true }).click()
+        await otherTab.close()
+        page.once('dialog', dialog => dialog.accept())
+        await page.reload()
+        await page.getByRole('button', { name: 'Synthetic Edited', exact: true }).click()
+        await recoverEditor.getByRole('button', { name: /^Recover drafts/ }).waitFor()
+        await recoverEditor.getByRole('button', { name: 'Properties', exact: true }).click()
+        assert.equal(await recoverEditor.locator('#channelName').inputValue(), 'Synthetic Edited',
+            'Reload recovery silently replaced the live channel')
+        await page.evaluate(() => {
+            window.originalDraftPut = IDBObjectStore.prototype.put
+            IDBObjectStore.prototype.put = function(...args) {
+                if (this.name === 'drafts') throw new DOMException('Synthetic quota exhaustion', 'QuotaExceededError')
+                return window.originalDraftPut.apply(this, args)
+            }
+        })
+        await recoverEditor.locator('#channelName').fill('Quota failure retains this edit')
+        await page.getByText(/Draft NOT stored: Synthetic quota exhaustion/).waitFor()
+        await recoverEditor.getByRole('button', { name: 'Cancel', exact: true }).click()
+        const failedLeave = page.getByRole('dialog', { name: 'Keep your unsaved changes?' })
+        await failedLeave.getByRole('button', { name: 'Keep draft', exact: true }).click()
+        await failedLeave.getByText(/Unable to close safely/).waitFor()
+        await failedLeave.getByRole('button', { name: 'Return to editing', exact: true }).click()
+        assert.equal(await recoverEditor.locator('#channelName').inputValue(), 'Quota failure retains this edit')
+        await page.evaluate(() => { IDBObjectStore.prototype.put = window.originalDraftPut; delete window.originalDraftPut })
+        await recoverEditor.getByRole('button', { name: 'Cancel', exact: true }).click()
+        await page.getByRole('dialog', { name: 'Keep your unsaved changes?' })
+            .getByRole('button', { name: 'Discard changes', exact: true }).click()
+        assert.equal(writes.length, 2, 'Draft recovery or storage failure wrote live channel data')
+        const remainingDrafts = await page.evaluate(async () => {
+            const db = await new Promise(resolve => {
+                const request = indexedDB.open('dizquetv-channel-drafts', 1)
+                request.onsuccess = () => resolve(request.result)
+            })
+            try {
+                return await new Promise(resolve => {
+                    const request = db.transaction('drafts').objectStore('drafts').getAll()
+                    request.onsuccess = () => resolve(request.result.map(draft => draft.value.name))
+                })
+            } finally { db.close() }
+        })
+        assert(remainingDrafts.includes('Other tab preserved draft'), 'Closing another tab removed its explicitly kept draft')
+        assert(!remainingDrafts.includes('Quota failure retains this edit'), 'Discard recreated the discarded draft on unmount')
+
+        await page.getByRole('button', { name: 'Synthetic Edited', exact: true }).click()
+        await recoverEditor.getByRole('button', { name: 'Saved versions', exact: true }).click()
+        await page.getByRole('dialog', { name: 'Saved versions', exact: true })
+            .getByRole('button', { name: 'Compare', exact: true }).click()
+        await page.getByRole('dialog', { name: 'Open saved version as draft', exact: true })
+            .getByRole('button', { name: 'Apply to draft', exact: true }).click()
+        await recoverEditor.getByRole('button', { name: 'Properties', exact: true }).click()
+        assert.equal(await recoverEditor.locator('#channelName').inputValue(), 'Historical synthetic channel')
+        assert.equal(channels.get(7).name, 'Synthetic Edited', 'Opening recovery changed the live channel')
+        await recoverEditor.getByRole('button', { name: 'Cancel', exact: true }).click()
+        await page.getByRole('dialog', { name: 'Keep your unsaved changes?' })
+            .getByRole('button', { name: 'Discard changes', exact: true }).click()
+
+        await page.addInitScript(() => {
+            Object.defineProperty(window, 'indexedDB', { configurable: true, get() {
+                throw new DOMException('Synthetic storage disabled', 'SecurityError')
+            } })
+        })
+        await page.reload()
+        await page.getByRole('button', { name: 'Synthetic Edited', exact: true }).click()
+        await page.getByText(/Draft recovery unavailable:/).waitFor()
+        await recoverEditor.getByRole('button', { name: 'Properties', exact: true }).click()
+        await recoverEditor.locator('#channelName').fill('Unavailable storage retains editor')
+        await recoverEditor.getByRole('button', { name: 'Cancel', exact: true }).click()
+        const unavailableLeave = page.getByRole('dialog', { name: 'Keep your unsaved changes?' })
+        assert.equal(await unavailableLeave.getByRole('button', { name: 'Keep draft', exact: true }).isDisabled(), true)
+        await unavailableLeave.getByRole('button', { name: 'Discard changes', exact: true }).click()
+        assert.equal(writes.length, 2)
+
+        await page.goto(`${origin}/#!/version`)
+        await page.getByText('Update available: 2.0.0-beta.1000', { exact: true }).waitFor()
+        await page.getByText('UI differs from backend.', { exact: false }).waitFor()
+        assert.equal(await page.getByText('synthetic-fixed-package', { exact: true }).count(), 0)
+        await page.getByRole('button', { name: 'Check now', exact: true }).click()
+        await page.getByText('Synthetic provider rate limit', { exact: true }).waitFor()
+        await page.getByText('Check failed: 1.1.0 - stale', { exact: true }).waitFor()
+        updateMode = 'error'
+        await page.getByRole('button', { name: 'Check now', exact: true }).click()
+        await page.getByRole('alert').filter({ hasText: 'Update check failed.' }).waitFor()
+        await assertTextContrast(page.getByRole('alert').filter({ hasText: 'Update check failed.' }))
+        await assertTextContrast(page.getByRole('link', { name: 'Details for dizqueTV', exact: true }))
+        assert.equal(await page.getByText('synthetic-ranged-package', { exact: true }).count(), 1)
+        for (const width of [1280, 390, 320]) {
+            await page.setViewportSize({ width, height: 720 })
+            await assertFits(page)
+            assert.equal(await page.getByRole('region', { name: 'Installed components and updates' }).getAttribute('tabindex'), '0')
+        }
+
+        await page.setViewportSize({ width: 320, height: 720 })
         await page.goto(`${origin}/#!/settings#ffmpeg`)
         await page.getByRole('heading', { name: 'FFMPEG Settings', exact: true }).waitFor()
         await page.locator('#ffmpegPath').waitFor()

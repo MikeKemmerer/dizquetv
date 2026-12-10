@@ -67,9 +67,15 @@ function createShell(options) {
         setup() {
             const route = ref(parseHash(browserWindow.location.hash))
             const localeVersion = ref(0)
+            const instance = ref(null)
             const localeChanged = () => { localeVersion.value++ }
             let router
             onMounted(() => {
+                if (clients.dizquetv && clients.dizquetv.getInstanceInfo) {
+                    clients.dizquetv.getInstanceInfo().then(value => {
+                        if (value && typeof value.id === 'string') instance.value = value
+                    }, () => {})
+                }
                 router = createRouter(browserWindow, next => { route.value = next })
                 if (translations.on) {
                     translations.on('initialized', localeChanged)
@@ -107,6 +113,8 @@ function createShell(options) {
                             h('a', { href: '#!/guide' }, [h('img', { id: 'dizquetv-logo', src: 'images/dizquetv.png', alt: 'logo' })]),
                             ' dizqueTV'
                         ]),
+                        instance.value ? h('span', { class: 'instance-identity' },
+                            `${instance.value.name} | ${instance.value.version} | ${instance.value.id.slice(0, 8)}`) : null,
                         h('div', { class: 'action-group community-links' }, [
                             ...[
                                 ['https://github.com/vexorian/dizquetv', 'Git Repository', 'fab fa-github text-sm'],

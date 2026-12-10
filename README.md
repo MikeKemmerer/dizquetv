@@ -35,6 +35,73 @@ EPG (Guide Information) data is stored to `.dizquetv/xmltv.xml`
 - If you configure Plex DVR, it will always be recording and transcoding the channel&apos;s contents.
 - In its current state, dizquetv is intended for private use only and you should be discouraged from running dizqueTV in any capacity where other users can have access to dizqueTV's ports. You can use Plex's iptv player feature to share dizqueTV streams or you'll have to come up with some work arounds to make sure that streams can be played without ever actually exposing the dizquetv port to the outside world. Please use it with care, consider exposing dizqueTV's ports as something only advanced users who know what they are doing should try.
 
+## Editing and recovery
+
+Channel changes stay in the editor until **Save**. Undo/Redo retains up to 50
+logical actions within an estimated 64 MiB history budget. Programming search
+jumps through the full schedule without filtering or rearranging it. Bulk tools
+show a comparison before applying their exact computed result, including random
+operations; applying or opening recovery still does not save the live channel.
+
+Unsaved drafts use IndexedDB on the current browser/device and web origin.
+Separate tabs have separate drafts. Use **Recover drafts** to compare and open
+one explicitly. Dirty Cancel offers **Keep draft**, **Discard changes**, or
+**Return to editing**. Drafts are limited to 50 MiB each and 200 MiB together;
+the application does not silently expire or evict them. Storage failures keep
+the editor open and offer export/discard, but browser data clearing or eviction
+can still remove drafts. Exported channel files contain media references: keep
+them private. Plex artwork authorization is not stored in browser drafts and
+must be resolvable through the currently authorized source when recovering.
+
+Server recovery lives in the channel directory's `.recovery` folder. Each
+channel retains at most 20 saved configuration versions and 64 MiB of snapshot
+payload; all channels together are capped at 512 MiB. Older versions of that
+channel are pruned to fit, but the latest version is retained. An oversized
+channel or full aggregate budget refuses the save rather than silently deleting
+other channels' history. Allow additional disk space for live files and staged
+writes. Use **Saved versions** to compare/open a draft; deleted channels are
+available from **Recover deleted channel** at an unused number. Recovery entries
+can be explicitly removed to free space, except the latest live-channel version.
+Routine on-demand progress does not create configuration versions.
+
+Back up the whole database, including `.recovery`; this history is not a
+replacement for backups. The mutation queue supports one application process
+per database directory, not concurrent writers from multiple instances.
+Startup rolls forward committed recovery journals and removes abandoned
+application temporary snapshots. Unreadable/corrupt recovery files stop recovery
+initialization instead of silently resetting history. Atomic file syncing is
+used where supported; Windows cannot provide the same directory-sync guarantees.
+
+Set `DIZQUETV_INSTANCE_NAME` to distinguish production and beta in the header.
+A persistent UUID identifies the installation. Copied databases retain their
+UUID: set a different `DIZQUETV_INSTANCE_ID` UUID for each separately running
+copy before using drafts. Do not share writable database directories. Renumbering
+preserves channel identity; deleting and reusing a number does not. New-editor
+saves check the saved revision; stale edits are retained for explicit comparison.
+Legacy API writes invalidate revisions but have no optimistic conflict protection
+unless they provide the new preconditions.
+
+## Version update checks
+
+The Version page checks public metadata when opened, caches results for six
+hours, and offers **Check now** with a shared one-minute refresh cooldown.
+Failures retain timestamped previous results marked stale; nothing is installed
+automatically. Project releases are checked against this fork,
+`MikeKemmerer/dizquetv`; stable builds do not recommend prereleases.
+
+Only direct runtime npm dependencies with non-fixed effective requirements are
+eligible. Exact manifest pins and effective exact overrides are project-managed;
+a lockfile resolution alone does not exclude a ranged dependency. Compatible
+updates are distinguished from newer versions outside the supported range.
+Official bundled Node runtimes and container FFmpeg are project-managed: update
+the application/image instead. External FFmpeg has no declared compatibility
+range and gets manual-provider guidance, not a speculative upgrade recommendation.
+
+Checks use bounded HTTPS requests to GitHub, the public npm registry and
+nodejs.org. They send eligible public package names, not private server settings,
+Plex credentials or channel inventory. No development/transitive inventory,
+vulnerability assessment or automatic dependency update is performed.
+
 ## Releases
 
 - https://github.com/vexorian/dizquetv/releases

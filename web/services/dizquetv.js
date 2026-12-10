@@ -24,6 +24,24 @@ function createClient(request, defer) {
         getVersion: () => {
             return $http.get('/api/version').then((d) => { return d.data })
         },
+        getInstanceInfo: () => $http.get('/api/instance').then(d => d.data),
+        removeDeletedChannelRecovery: id => $http.delete(`/api/channel-recovery/${encodeURIComponent(id)}`).then(d => d.data),
+        getVersionUpdates: refresh => $http.get(`/api/version/updates${refresh ? '?refresh=1' : ''}`).then(d => d.data),
+        getChannelEditor: number => $http.get(`/api/channel-editor/${number}`).then(d => d.data),
+        saveChannelEditor: (channel, expected) => $http({
+            method: 'PUT', url: '/api/channel-editor', data: toJson({ channel, expected }),
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        }).then(d => d.data),
+        deleteChannelEditor: (number, expected) => $http({
+            method: 'DELETE', url: '/api/channel-editor', data: toJson({ number, expected }),
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        }).then(d => d.data),
+        getDeletedChannels: () => $http.get('/api/channel-recovery').then(d => d.data),
+        getChannelVersions: id => $http.get(`/api/channel-recovery/${encodeURIComponent(id)}`).then(d => d.data),
+        getChannelVersion: (id, revision) => $http.get(`/api/channel-recovery/${encodeURIComponent(id)}/${encodeURIComponent(revision)}`).then(d => d.data),
+        removeChannelVersion: (id, revision) => $http({
+            method: 'DELETE', url: `/api/channel-recovery/${encodeURIComponent(id)}/${encodeURIComponent(revision)}`,
+        }).then(d => d.data),
         getPlexServers: () => {
             return $http.get('/api/plex-servers').then((d) => { return d.data })
         },

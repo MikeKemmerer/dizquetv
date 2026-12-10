@@ -92,6 +92,7 @@ if [ -z "${DATABASE:-}" ]; then
     fi
     export DATABASE
 fi
+export DIZQUETV_BUILD_RUNTIME=project-managed
 exec "$DIR/node" "$DIR/index.js" "$@"
 LAUNCHER
 chmod +x "$APP/dizquetv"
@@ -108,6 +109,7 @@ if not defined DATABASE (
     set "DATABASE=%USERPROFILE%\.dizquetv"
   )
 )
+set "DIZQUETV_BUILD_RUNTIME=project-managed"
 "%~dp0node.exe" "%~dp0index.js" %*
 LAUNCHER
 

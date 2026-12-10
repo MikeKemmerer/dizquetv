@@ -1,5 +1,8 @@
 const { h, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } = require('vue')
 const { ToolHelp, WatermarkPreview } = require('../channel-help')
+const { EditHistory } = require('./edit-history')
+const { openDraftStore, decodeDraft } = require('./draft-store')
+const EditDialog = require('./edit-dialog')
 
 const MAX_CHANNEL_NUMBER = 9999
 const MAX_PROGRAMS = 50000
@@ -404,6 +407,7 @@ module.exports = {
         channels: { type: Array, default: () => [] },
         channel: { type: Object, default: null },
         onDone: { type: Function, required: true },
+        editorContext: { type: Object, default: null },
         dizquetv: { type: Object, required: true },
         plex: { type: Object, default: null },
         resolutionOptions: { type: Object, default: null },
@@ -486,14 +490,249 @@ module.exports = {
             endTime.value = summary.endTime
             hasFlex.value = summary.hasFlex
             libraryLimit.value = Math.max(0, sizeLimit.value - channel.programs.length)
+            if (editHistory && !restoring && !calculating) recordEdit('Programming edit')
         }
+        let editHistory = null
+        let restoring = false
+        let calculating = false
+        let draftStore = null
+        let draftEvents = null
+        let draftTimer = null
+        let fieldTimer = null
+        let draftWrites = Promise.resolve()
+        let recoveredDraft = null
+        let leaving = false
+        let pendingNavigation = null
+        const owner = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`
+        const historyVersion = ref(0)
+        const dirty = ref(false)
+        const editDialog = ref(null)
+        const query = ref('')
+        const searchMatches = ref([])
+        const matchIndex = ref(-1)
+        const draftStatus = ref('')
+        const availableDrafts = ref([])
+        const conflict = ref(false)
         refreshDuration()
+        editHistory = new EditHistory(channel)
+        const openedState = editHistory.current
+        const undoUnavailable = editHistory.memory([openedState]) > editHistory.bytes
+        const draftChannel = props.editorContext && (props.editorContext.id || `new-${channel.number}`)
+        const draftKey = props.editorContext && `${props.editorContext.instance}:${draftChannel}:${owner}`
         const initialProgrammingSnapshot = programmingSnapshot(channel)
         const initialOnDemand = JSON.stringify(channel.onDemand)
         const openedAt = Date.now()
         const initiallyPaused = Boolean(channel.onDemand.isOnDemand && channel.onDemand.paused)
         const anchoredStartTime = channel.startTime.getTime()
         watch(() => channel.startTime, refreshDuration)
+
+        function recordEdit(label = 'Edit channel') {
+            if (!editHistory || restoring || calculating) return
+            const changed = editHistory.push(channel, label)
+            const wasDirty = dirty.value
+            dirty.value = !editHistory.same(openedState, editHistory.current)
+            if (changed) {
+                historyVersion.value++
+                updateSearch()
+            }
+            if (changed || dirty.value !== wasDirty) scheduleDraft()
+        }
+        function updateSearch() {
+            const text = query.value.trim().toLocaleLowerCase()
+            searchMatches.value = text ? channel.programs.flatMap((program, index) =>
+                [program.title, program.showTitle, programTitle(program)].filter(Boolean).join(' ').toLocaleLowerCase().includes(text) ? [index] : []) : []
+            matchIndex.value = searchMatches.value.length ? 0 : -1
+        }
+        async function jumpMatch(delta = 0) {
+            const matches = searchMatches.value
+            if (!matches.length) return
+            matchIndex.value = (matchIndex.value + delta + matches.length) % matches.length
+            const viewport = programListViewport.value
+            const index = matches[matchIndex.value]
+            if (!viewport) return
+            viewport.scrollTop = index * programRowHeight.value
+            updateCurrentStartIndex(viewport)
+            await nextTick()
+            const row = viewport.querySelector(`[data-program-index="${index}"]`)
+            if (row && row.focus) row.focus({ preventScroll: true })
+        }
+        function undoEdit(backward) {
+            clearTimeout(fieldTimer)
+            recordEdit('Edit channel field')
+            restoring = true
+            if (editHistory.move(channel, backward)) {
+                refreshDuration()
+                historyVersion.value++
+                dirty.value = !editHistory.same(openedState, editHistory.current)
+                updateSearch()
+                scheduleDraft()
+            }
+            restoring = false
+        }
+        function previewAction(label, action) {
+            if (calculating) return action()
+            clearTimeout(fieldTimer)
+            recordEdit('Edit channel field')
+            const before = editHistory.capture(channel)
+            calculating = true
+            try {
+                action()
+                const after = editHistory.capture(channel)
+                editHistory.restore(channel, before)
+                refreshDuration()
+                if (!editHistory.same(before, after)) editDialog.value = { kind: 'preview', label, before, after }
+            } catch (problem) {
+                editHistory.restore(channel, before)
+                refreshDuration()
+                error.value = { any: true, programs: problem.message || 'Unable to preview this operation.' }
+            } finally { calculating = false }
+        }
+        function applyEditState(state, label) {
+            const before = editHistory.current
+            restoring = true
+            editHistory.restore(channel, state)
+            refreshDuration()
+            editHistory.current = before
+            restoring = false
+            recordEdit(label)
+            editDialog.value = null
+        }
+        function scheduleDraft() {
+            if (!props.editorContext) return
+            clearTimeout(draftTimer)
+            draftStatus.value = dirty.value ? 'Unsaved changes - storing browser draft...' : ''
+            draftTimer = setTimeout(() => { persistDraft().catch(() => {}) }, 750)
+        }
+        function persistDraft() {
+            clearTimeout(draftTimer)
+            draftWrites = draftWrites.catch(() => {}).then(async () => {
+                if (!dirty.value) {
+                    if (draftStore) await draftStore.remove(draftKey)
+                    return true
+                }
+                if (!draftStore) throw new Error('Browser draft storage is unavailable. Export your work before leaving.')
+                const value = editHistory.value(editHistory.capture(channel))
+                await draftStore.put({
+                    key: draftKey, instance: props.editorContext.instance, channel: draftChannel, owner,
+                    base: { ...props.editorContext }, name: channel.name, programs: channel.programs.length,
+                }, value)
+                if (draftEvents) draftEvents.postMessage({ instance: props.editorContext.instance, channel: draftChannel, owner })
+                draftStatus.value = 'Unsaved changes - draft saved in this browser'
+                return true
+            }).catch(problem => {
+                draftStatus.value = `Draft NOT stored: ${problem.message || 'Browser storage failed.'}`
+                throw problem
+            })
+            return draftWrites
+        }
+        async function clearDraft() {
+            clearTimeout(draftTimer)
+            await draftWrites.catch(() => {})
+            if (draftStore) {
+                await draftStore.remove(draftKey)
+                if (recoveredDraft) await draftStore.remove(recoveredDraft.key, recoveredDraft.updatedAt)
+                if (draftEvents) draftEvents.postMessage({ instance: props.editorContext.instance, channel: draftChannel, owner })
+            }
+        }
+        async function loadDrafts() {
+            if (!props.editorContext) return
+            try {
+                draftStore = await openDraftStore()
+                if (disposed.value) { draftStore.close(); return }
+                availableDrafts.value = await draftStore.list(props.editorContext.instance, draftChannel)
+                if (disposed.value) { draftStore.close(); return }
+                if (typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined') {
+                    draftEvents = new BroadcastChannel('dizquetv-channel-drafts')
+                    draftEvents.onmessage = event => {
+                        const message = event.data
+                        if (!disposed.value && message && message.instance === props.editorContext.instance &&
+                            message.channel === draftChannel && message.owner !== owner) {
+                            draftStore.list(props.editorContext.instance, draftChannel).then(records => {
+                                availableDrafts.value = records.filter(record => record.owner !== owner)
+                            }, () => {})
+                        }
+                    }
+                }
+                if (dirty.value) scheduleDraft()
+                else draftStatus.value = 'Changes stay local until Save'
+            } catch (problem) { draftStatus.value = `Draft recovery unavailable: ${problem.message}` }
+        }
+        async function recoverDraft(meta) {
+            try {
+                const draft = await draftStore.get(meta.key)
+                if (!draft || draft.schema !== 1 || draft.instance !== props.editorContext.instance || draft.channel !== draftChannel) throw new Error('This draft does not match this channel or instance.')
+                let value
+                try { value = decodeDraft(draft.value) }
+                catch (problem) {
+                    if (problem.code !== 'DRAFT_PLEX_AUTH_REQUIRED' || !props.dizquetv.getPlexServers) throw problem
+                    value = decodeDraft(draft.value, await props.dizquetv.getPlexServers())
+                }
+                editDialog.value = {
+                    kind: 'preview', label: 'Recover browser draft', before: editHistory.capture(channel),
+                    after: editHistory.capture(value), draft,
+                    stale: draft.base.revision !== props.editorContext.revision,
+                }
+            } catch (problem) { dialogFailure(`Unable to recover draft: ${problem.message}`) }
+        }
+        async function savedVersions() {
+            try {
+                const result = await props.dizquetv.getChannelVersions(props.editorContext.id)
+                editDialog.value = { kind: 'versions', versions: result.versions }
+            } catch (problem) { dialogFailure(`Unable to load saved versions: ${problem.message}`) }
+        }
+        async function compareVersion(version) {
+            try {
+                const saved = await props.dizquetv.getChannelVersion(props.editorContext.id, version.revision)
+                const normalized = normalizeChannel(saved, channelsForSelect, baseUrl).channel
+                editDialog.value = { kind: 'preview', label: 'Open saved version as draft',
+                    before: editHistory.capture(channel), after: editHistory.capture(normalized) }
+            } catch (problem) { dialogFailure(`Unable to load saved version: ${problem.message}`) }
+        }
+        function dialogFailure(message) {
+            draftStatus.value = message
+            if (editDialog.value) editDialog.value.message = message
+        }
+        function exportDraft() {
+            const url = URL.createObjectURL(new Blob([JSON.stringify(channelForSave(channel), null, 2)], { type: 'application/json' }))
+            const link = document.createElement('a')
+            link.href = url; link.download = `channel-${channel.number}-draft.json`; link.click()
+            setTimeout(() => URL.revokeObjectURL(url), 1000)
+        }
+        function cancelDialog() {
+            editDialog.value = null
+            if (pendingNavigation) { pendingNavigation.cancel(); pendingNavigation = null }
+        }
+        async function leaveEditor(decision) {
+            try {
+                if (decision === 'keep') await persistDraft()
+                else await clearDraft()
+                leaving = true
+                dirty.value = false
+                const navigation = pendingNavigation
+                pendingNavigation = null
+                editDialog.value = null
+                await finish(undefined, true)
+                if (navigation) navigation.proceed()
+            } catch (problem) {
+                draftStatus.value = `Unable to close safely: ${problem.message}`
+                if (editDialog.value) editDialog.value.message = draftStatus.value
+            }
+        }
+        async function compareLatest() {
+            try {
+                const latest = await props.dizquetv.getChannelEditor(originalNumber.value == null ? channel.number : originalNumber.value)
+                if (!latest.channel) throw new Error('The saved channel was deleted. Export your draft before reopening.')
+                if (latest.id !== props.editorContext.id || latest.instance !== props.editorContext.instance) {
+                    throw new Error('This number now belongs to a different channel or instance. Export your draft and reopen it at an available number.')
+                }
+                editDialog.value = {
+                    kind: 'preview', label: 'Review edits against newer saved version',
+                    before: editHistory.capture(normalizeChannel(latest.channel, channelsForSelect, baseUrl).channel),
+                    after: editHistory.capture(channel),
+                    latest: { id: latest.id, revision: latest.revision, instance: latest.instance },
+                }
+            } catch (problem) { draftStatus.value = `Unable to compare: ${problem.message}` }
+        }
 
         function child(name, childProps, handlers) {
             const Component = props.childComponents && props.childComponents[name]
@@ -603,10 +842,12 @@ module.exports = {
                 channel.fallback[0].commercials = []
             }
             fallbackVisible.value = false
+            recordEdit('Change fallback')
         }
         function reorderFallback(from, to) {
             const [item] = channel.fallback.splice(from, 1)
             channel.fallback.splice(to, 0, item)
+            recordEdit('Reorder fallback')
         }
         function mutatePrograms(action) {
             const tools = props.commonProgramTools
@@ -640,6 +881,7 @@ module.exports = {
             }
         }
         function removeShows(showIds) {
+            if (showIds && props.editorContext && !calculating) return previewAction('Remove shows', () => removeShows(showIds))
             if (showIds === null) {
                 showRemover.value = false
                 return
@@ -966,6 +1208,7 @@ module.exports = {
                 ? 'Add more TV shows to the programming before using this option.' : ''
         }
         function applyFrequencies(items) {
+            if (items && props.editorContext && !calculating) return previewAction('Apply show weights', () => applyFrequencies(items))
             if (!items) {
                 frequencies.value = []
                 return
@@ -977,10 +1220,12 @@ module.exports = {
             frequencyMessage.value = 'TV Show weights have been applied.'
         }
         function applySchedule(result, mode) {
+            if (result && !calculating && props.editorContext) {
+                return previewAction('Apply generated schedule', () => applySchedule(result, mode))
+            }
             scheduleMode.value = null
             scheduleInstant.value = false
             if (!result) {
-                delete channel[mode === 'time' ? 'scheduleBackup' : 'randomScheduleBackup']
                 return
             }
             const programs = clone(result.programs)
@@ -1023,8 +1268,13 @@ module.exports = {
         function validate() {
             return validateChannel(channel, channelsForSelect, isNewChannel.value, originalNumber.value)
         }
-        async function finish(result) {
+        async function finish(result, confirmed = false) {
             if (result === undefined) {
+                if (!confirmed) recordEdit('Edit channel')
+                if (props.editorContext && dirty.value && !confirmed) {
+                    editDialog.value = { kind: 'leave' }
+                    return false
+                }
                 await props.onDone()
                 emit('update:visible', false)
                 return true
@@ -1071,15 +1321,25 @@ module.exports = {
             }
             try {
                 saving.value = true
+                recordEdit('Edit channel')
                 await props.onDone(JSON.parse(json))
+                dirty.value = false
+                await clearDraft().catch(problem => {
+                    console.error('Channel saved, but its local draft could not be removed.', problem)
+                })
                 emit('update:visible', false)
                 return true
             } catch (saveError) {
-                error.value = { any: true, tab: 'programming', programs: 'Unable to save channel.' }
+                conflict.value = Boolean(saveError && (saveError.status === 409 || saveError.response && saveError.response.status === 409))
+                error.value = { any: true, tab: 'programming', programs: conflict.value
+                    ? 'A newer saved version exists. Your edits are retained; compare before saving.'
+                    : 'Unable to save channel. Your edits are retained.' }
+                if (props.editorContext) persistDraft().catch(() => {})
                 console.error(saveError)
                 return false
             } finally {
                 saving.value = false
+                if (disposed.value && draftStore) draftStore.close()
             }
         }
         function formatDate(date) {
@@ -1161,7 +1421,10 @@ module.exports = {
                 return h('div', {
                     key: `${fallback ? 'fallback' : 'program'}-${itemIndex}`,
                     ...(fallback ? {} : { 'data-program-index': itemIndex }),
-                    class: 'list-group-item flex-container program-row',
+                    class: ['list-group-item flex-container program-row', {
+                        'program-search-match': !fallback && searchMatches.value[matchIndex.value] === itemIndex,
+                    }],
+                    tabindex: -1,
                     draggable: true,
                     onDragstart: event => { event.dataTransfer.setData('text/plain', String(itemIndex)) },
                     onDragover: event => event.preventDefault(),
@@ -1182,7 +1445,7 @@ module.exports = {
                         type: 'button',
                         onClick: event => {
                             event.stopPropagation()
-                            if (fallback) channel.fallback.splice(index, 1)
+                            if (fallback) { channel.fallback.splice(index, 1); recordEdit('Remove fallback') }
                             else removeProgram(itemIndex)
                         },
                     }, '×'),
@@ -1256,6 +1519,12 @@ module.exports = {
                 'Pad Times', 'Add Breaks', 'Reruns', 'Restrict Hours', 'Channel at Night',
             ])
             const visibleButtons = new Map(buttons.filter(([title]) => advancedTools.value || !advancedButtonTitles.has(title)))
+            const previewed = new Set([
+                'Block Shuffle', 'Sort TV Shows', 'Sort Release Dates', 'Remove Duplicates', 'Remove Flex',
+                'Remove Specials', 'Remove All', 'Balance Shows', 'Replicate', 'Replicate & Shuffle',
+                'Random Shuffle', 'Cyclic Shuffle', 'Recover Episode Positions', 'Pad Times', 'Add Breaks',
+                'Reruns', 'Restrict Hours', 'Channel at Night', 'Rewind', 'Forward',
+            ])
             const toolOptions = advancedTools.value ? {
                 'Block Shuffle': [
                     input('Episodes per show block', blockCount.value, value => { blockCount.value = Number(value) }, { type: 'number', min: 1, max: 10 }),
@@ -1359,7 +1628,8 @@ module.exports = {
                                                     (loadingChannels.value || atNightStart.value < 0 || atNightEnd.value < 0 ||
                                                         atNightStart.value === atNightEnd.value ||
                                                         !knownChannels.value.some(item => Number(item.id) === atNightChannelNumber.value))),
-                                            onClick: visibleButtons.get(title),
+                                            onClick: props.editorContext && previewed.has(title)
+                                                ? () => previewAction(title, visibleButtons.get(title)) : visibleButtons.get(title),
                                         }, title),
                                         title !== 'Recover Episode Positions' && title !== 'Forward'
                                             ? h(ToolHelp, { tool: title, visible: showHelp.value }) : null,
@@ -1601,6 +1871,7 @@ module.exports = {
                 const response = await props.dizquetv.uploadImage(formData)
                 if (key === 'icon') channel.icon = response.data.fileUrl
                 else channel.watermark.url = response.data.fileUrl
+                recordEdit('Upload channel image')
             } catch (uploadError) {
                 error.value = { any: true, tab: key === 'icon' ? 'basic' : 'ffmpeg', [key === 'icon' ? 'icon' : 'watermark']: 'Unable to upload image.' }
             }
@@ -1653,6 +1924,171 @@ module.exports = {
                 }, { done: result => applySchedule(result, 'random') }),
             ]
         }
+        function recoveryToolbar() {
+            if (!props.editorContext) return null
+            void historyVersion.value
+            return h('div', { class: 'channel-recovery-toolbar' }, [
+                h('div', { class: 'action-group' }, [
+                    h('button', { type: 'button', class: 'btn btn-sm btn-outline-secondary', disabled: !editHistory.undo.length,
+                        onClick: () => undoEdit(true) }, 'Undo'),
+                    h('button', { type: 'button', class: 'btn btn-sm btn-outline-secondary', disabled: !editHistory.redo.length,
+                        onClick: () => undoEdit(false) }, 'Redo'),
+                    h('small', editHistory.undo.length ? editHistory.undo.at(-1).label : 'No earlier edits in this session'),
+                    undoUnavailable ? h('small', { class: 'text-danger' }, 'This channel exceeds the undo memory budget. Export a draft before editing.') : null,
+                    props.editorContext.id ? h('button', {
+                        type: 'button', class: 'btn btn-sm btn-outline-secondary', onClick: savedVersions,
+                    }, 'Saved versions') : null,
+                    availableDrafts.value.length ? h('button', {
+                        type: 'button', class: 'btn btn-sm btn-outline-secondary',
+                        onClick: () => { editDialog.value = { kind: 'drafts' } },
+                    }, `Recover drafts (${availableDrafts.value.length})`) : null,
+                ]),
+                tab.value === 'programming' ? h('div', { class: 'action-group channel-program-search' }, [
+                    h('label', { for: `channel-search-${owner}` }, 'Find in programming'),
+                    h('input', { id: `channel-search-${owner}`, class: 'form-control', type: 'search',
+                        value: query.value, placeholder: 'Title, show or episode',
+                        onInput: event => { query.value = event.target.value; updateSearch() } }),
+                    h('button', { type: 'button', class: 'btn btn-sm btn-outline-secondary', disabled: !searchMatches.value.length,
+                        onClick: () => jumpMatch(-1) }, 'Previous'),
+                    h('button', { type: 'button', class: 'btn btn-sm btn-outline-secondary', disabled: !searchMatches.value.length,
+                        onClick: () => jumpMatch(1) }, 'Next'),
+                    h('small', { role: 'status' }, query.value
+                        ? searchMatches.value.length ? `${matchIndex.value + 1} of ${searchMatches.value.length}` : 'No matches'
+                        : 'All programs'),
+                ]) : null,
+                h('div', { class: 'action-group' }, [
+                    h('small', { role: 'status' }, draftStatus.value || (dirty.value ? 'Unsaved changes' : 'Changes stay local until Save')),
+                    availableDrafts.value.length ? h('small', 'Another browser draft exists. Compare it before replacing edits; saves are checked for newer revisions.') : null,
+                    h('button', { type: 'button', class: 'btn btn-sm btn-link', onClick: exportDraft }, 'Export draft'),
+                    conflict.value ? h('button', { type: 'button', class: 'btn btn-sm btn-outline-secondary', onClick: compareLatest }, 'Compare latest saved version') : null,
+                ]),
+            ])
+        }
+        function recoveryDialog() {
+            const model = editDialog.value
+            if (!model) return null
+            const button = (text, onClick, attrs = {}) => h('button', {
+                type: 'button', class: 'btn btn-secondary', onClick, ...attrs,
+            }, text)
+            let title, content, actions
+            if (model.kind === 'leave') {
+                title = 'Keep your unsaved changes?'
+                content = [
+                    h('p', 'Keep a draft in this browser, or explicitly discard your edits. Neither option changes live programming.'),
+                    model.message ? h('p', { role: 'alert', class: 'text-danger' }, model.message) : null,
+                    !draftStore ? h('p', 'Draft storage is unavailable. Export your work before leaving.') : null,
+                ]
+                actions = [
+                    button('Discard changes', () => leaveEditor('discard'), { class: 'btn btn-outline-danger channel-discard' }),
+                    button('Return to editing', cancelDialog, { autofocus: true }),
+                    button('Keep draft', () => leaveEditor('keep'), { class: 'btn btn-primary', disabled: !draftStore }),
+                ]
+            } else if (model.kind === 'versions') {
+                title = 'Saved versions'
+                content = [
+                    h('p', 'Up to 20 versions per channel, within a 64 MiB history budget. Opening a version creates a draft; it does not change the live channel.'),
+                    ...model.versions.map((version, index) => h('div', { class: 'channel-version-row', key: version.revision }, [
+                        h('span', `${new Date(version.savedAt).toLocaleString()} - ${version.name} - ${version.programs} programs`),
+                        button('Compare', () => compareVersion(version)),
+                        index ? button('Remove recovery version', async () => {
+                            await props.dizquetv.removeChannelVersion(props.editorContext.id, version.revision)
+                                .then(savedVersions, problem => { dialogFailure(`Unable to remove recovery version: ${problem.message}`) })
+                        }) : null,
+                    ])),
+                    !model.versions.length ? h('p', 'No saved versions yet. The first Save creates recovery history.') : null,
+                ]
+            } else if (model.kind === 'drafts') {
+                title = 'Browser drafts'
+                content = [
+                    h('p', 'Drafts are local to this browser and instance. Separate tabs keep separate drafts. Nothing is restored automatically.'),
+                    ...availableDrafts.value.map(draft => h('div', { class: 'channel-version-row', key: draft.key }, [
+                        h('span', `${new Date(draft.updatedAt).toLocaleString()} - ${draft.name} - ${draft.programs} programs`),
+                        button('Compare draft', () => recoverDraft(draft)),
+                        button('Discard draft', async () => {
+                            try {
+                                await draftStore.remove(draft.key, draft.updatedAt)
+                                availableDrafts.value = availableDrafts.value.filter(item => item.key !== draft.key)
+                                if (!availableDrafts.value.length) editDialog.value = null
+                            } catch (problem) { dialogFailure(`Unable to discard draft: ${problem.message}`) }
+                        }, { class: 'btn btn-outline-danger' }),
+                    ])),
+                ]
+            } else {
+                title = model.label
+                const summary = (label, state) => {
+                    const minutes = Math.round(state.items.reduce((sum, item) => sum + Number(item.value.duration || 0), 0) / MINUTE)
+                    return h('section', [
+                        h('h2', label), h('strong', `${state.items.length} programs`),
+                        h('p', `${Math.floor(minutes / 60)}h ${minutes % 60}m`),
+                        h('p', `${state.metadata.number} - ${state.metadata.name}`),
+                    ])
+                }
+                const changes = []
+                const settingChanges = [...new Set([...Object.keys(model.before.metadata), ...Object.keys(model.after.metadata)])]
+                    .filter(key => !['_revision', '_channelId'].includes(key) &&
+                        JSON.stringify(model.before.metadata[key]) !== JSON.stringify(model.after.metadata[key]))
+                const length = Math.max(model.before.items.length, model.after.items.length)
+                for (let index = 0; index < length && changes.length < 6; index++) {
+                    const before = model.before.items[index], after = model.after.items[index]
+                    if (!before || !after || before.signature !== after.signature) changes.push(h('li', { key: index },
+                        `${index + 1}: ${before ? programTitle(before.value) : '(empty)'} -> ${after ? programTitle(after.value) : '(removed)'}`))
+                }
+                content = [
+                    h('p', 'Live programming is unchanged until you explicitly Save. Apply uses this exact computed result and can be undone within the history budget.'),
+                    model.stale ? h('p', { class: 'text-danger' }, 'This draft is based on an older saved version. After opening it, compare against the latest version before saving.') : null,
+                    h('div', { class: 'channel-edit-comparison' }, [
+                        summary(model.latest ? 'Newer saved version' : 'Current draft', model.before),
+                        summary('After applying', model.after),
+                    ]),
+                    h('h2', 'First changed entries'),
+                    changes.length ? h('ol', changes) : h('p', 'Program order is unchanged; channel settings may differ.'),
+                    settingChanges.length ? h('details', [
+                        h('summary', `Changed channel settings (${settingChanges.length})`),
+                        h('dl', settingChanges.flatMap(key => [
+                            h('dt', key),
+                            h('dd', [
+                                h('strong', model.latest ? 'Saved: ' : 'Before: '),
+                                JSON.stringify(model.before.metadata[key]) || '(not set)',
+                                h('br'),
+                                h('strong', 'Draft: '), JSON.stringify(model.after.metadata[key]) || '(not set)',
+                            ]),
+                        ])),
+                    ]) : null,
+                    editHistory.memory([model.before, model.after]) > editHistory.bytes
+                        ? h('p', { class: 'text-danger' }, 'This operation exceeds the undo memory budget. Export the current draft first; applying may clear earlier undo history.') : null,
+                ]
+                actions = [
+                    button('Keep editing', cancelDialog, { autofocus: true }),
+                    button(model.latest ? 'Keep these edits against latest' : 'Apply to draft', () => {
+                        if (!editHistory.same(model.latest ? model.after : model.before, editHistory.capture(channel))) {
+                            dialogFailure('The draft changed while this review was open. Keep editing and review the operation again.')
+                            return
+                        }
+                        if (model.latest) { Object.assign(props.editorContext, model.latest); conflict.value = false; error.value = {} }
+                        if (model.draft) {
+                            recoveredDraft = model.draft
+                            if (model.stale) {
+                                props.editorContext.revision = model.draft.base.revision
+                                conflict.value = true
+                            }
+                            availableDrafts.value = availableDrafts.value.filter(item => item.key !== model.draft.key)
+                        }
+                        applyEditState(model.after, model.label)
+                        if (model.latest || model.draft) scheduleDraft()
+                    }, { class: 'btn btn-primary' }),
+                ]
+            }
+            if (model.message && model.kind !== 'leave') content.unshift(h('p', { role: 'alert', class: 'text-danger' }, model.message))
+            return h(EditDialog, { key: model.kind + (model.label || ''), title, onClose: cancelDialog }, {
+                default: () => content,
+                actions: () => actions || [button('Keep editing', cancelDialog, { autofocus: true })],
+            })
+        }
+        function editorKeys(event) {
+            if (editDialog.value || !(event.ctrlKey || event.metaKey) || event.altKey ||
+                event.target.closest('input,textarea,select,[contenteditable="true"]')) return
+            if (event.key.toLowerCase() === 'z') { event.preventDefault(); undoEdit(!event.shiftKey) }
+        }
         function modal() {
             const body = tab.value === 'basic' ? basicTab()
                 : tab.value === 'programming' ? programmingTab()
@@ -1661,7 +2097,17 @@ module.exports = {
                             : tab.value === 'ffmpeg' ? ffmpegTab() : onDemandTab()
             return h('div', { class: 'modal', style: { display: props.visible ? 'block' : 'none', backgroundColor: 'rgba(0,0,0,.5)' } }, [
                 h('div', { class: `modal-dialog modal-xl channel-editor-dialog ${showTools.value ? 'channel-editor-modal-big' : ''}` }, [
-                    h('div', { class: 'modal-content' }, [
+                    h('div', {
+                        class: 'modal-content', inert: saving.value ? '' : undefined, 'aria-busy': saving.value,
+                        onChange: () => recordEdit('Change channel settings'), onKeydown: editorKeys,
+                        onInput: event => {
+                            if (!props.editorContext || event.target.closest('.channel-recovery-toolbar,.tools-pane')) return
+                            dirty.value = true
+                            draftStatus.value = 'Unsaved changes - draft pending'
+                            clearTimeout(fieldTimer)
+                            fieldTimer = setTimeout(() => recordEdit('Edit channel field'), 500)
+                        },
+                    }, [
                         h('div', { class: 'modal-header' }, [
                             h('ul', { class: 'nav nav-tabs' }, [
                                 tabButton('Properties', 'basic'), tabButton('Programming', 'programming'),
@@ -1672,6 +2118,7 @@ module.exports = {
                                 ? 'Create Channel'
                                 : `${channel.number == null ? '?' : channel.number} - ${channel.name || 'Unnamed'}`),
                         ]),
+                        recoveryToolbar(),
                         body,
                         h('div', { class: 'modal-footer' }, [
                             error.value.any ? h('span', { class: 'text-danger' }, 'There were errors. Please review the form.') : null,
@@ -1690,6 +2137,7 @@ module.exports = {
                     ]),
                 ]),
                 ...childComponents(),
+                recoveryDialog(),
             ])
         }
 
@@ -1703,8 +2151,37 @@ module.exports = {
                 ? Number.parseFloat(localStorage.getItem('channel-programming-list-height')) : NaN
             programListHeight.value = Number.isFinite(height) ? Math.min(64, Math.max(1, height)) : 30
             loadAuxiliaryData()
+            loadDrafts()
+            if (typeof window !== 'undefined') {
+                window.addEventListener('beforeunload', warnBeforeLeave)
+                window.addEventListener('dizquetv-before-navigate', guardNavigation)
+            }
         })
-        onBeforeUnmount(() => { disposed.value = true })
+        function warnBeforeLeave(event) {
+            recordEdit('Edit channel field')
+            if (dirty.value) { event.preventDefault(); event.returnValue = '' }
+        }
+        function guardNavigation(event) {
+            recordEdit('Change channel settings')
+            if (!dirty.value || !props.editorContext) return
+            event.preventDefault()
+            pendingNavigation = event.detail
+            editDialog.value = { kind: 'leave' }
+        }
+        onBeforeUnmount(() => {
+            disposed.value = true
+            if (draftEvents) { draftEvents.close(); draftEvents = null }
+            clearTimeout(draftTimer)
+            clearTimeout(fieldTimer)
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('beforeunload', warnBeforeLeave)
+                window.removeEventListener('dizquetv-before-navigate', guardNavigation)
+            }
+            if (!saving.value) {
+                const pending = leaving ? Promise.resolve() : persistDraft().catch(() => {})
+                pending.finally(() => { if (draftStore) draftStore.close() })
+            }
+        })
 
         return () => modal()
     },

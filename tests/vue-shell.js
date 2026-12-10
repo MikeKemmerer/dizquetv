@@ -3,7 +3,7 @@ const http = require('http')
 const axios = require('axios')
 const vue = require('vue')
 const { createClients, createShell, createChildComponents, initI18n, mountShell } = require('../web/vue/shell')
-const { parseHash, ROUTES } = require('../web/vue/shell/router')
+const { parseHash, createRouter, ROUTES } = require('../web/vue/shell/router')
 const Version = require('../web/vue/shell/version')
 const { CHANNEL_CHILD_CONTRACT } = require('../web/vue/channel')
 const PlexLibrary = require('../web/vue/plex-library')
@@ -51,6 +51,33 @@ async function run() {
     assert.strictEqual(parseHash('#!/unknown').redirect, true)
     assert.strictEqual(parseHash('#!/').redirect, true)
     assert.strictEqual(parseHash('').path, '/guide')
+    const navigationWindow = new EventTarget()
+    navigationWindow.location = { hash: '#!/channels', replace(hash) { this.hash = hash } }
+    const navigations = []
+    const pending = []
+    const router = createRouter(navigationWindow, route => navigations.push(route.path))
+    navigationWindow.addEventListener('dizquetv-before-navigate', event => {
+        event.preventDefault()
+        pending.push(event.detail)
+    })
+    const navigate = hash => {
+        navigationWindow.location.hash = hash
+        navigationWindow.dispatchEvent(new Event('hashchange'))
+    }
+    navigate('#!/guide')
+    navigate('#!/settings')
+    pending[0].proceed()
+    assert.deepStrictEqual(navigations, ['/channels'], 'An older blocked navigation won the race')
+    pending[1].cancel()
+    assert.strictEqual(navigationWindow.location.hash, '#!/channels')
+    navigate('#!/channels')
+    pending[1].proceed()
+    assert.strictEqual(navigations.at(-1), '/channels', 'Back navigation accepted an obsolete destination')
+    navigate('#!/guide')
+    const lastPending = pending.at(-1)
+    router.dispose()
+    lastPending.proceed()
+    assert.strictEqual(navigations.at(-1), '/channels', 'Disposed router accepted a late navigation')
     let initConfig
     const newTranslations = {
         use() { return this },
@@ -188,13 +215,12 @@ async function run() {
             await navigate('#!/player')
             assert(nodes(root).some(n => n.props && n.props.value === 'No channels found.'))
             await navigate('#!/version')
-            const ui = nodes(root).find(n => n.props && n.props.id === 'uiversion')
+            const ui = nodes(root).find(n => n.props && n.props.id === 'bundled-ui-version')
             assert(ui)
-            ui.children = [{ text: 'ui-script-fixture', parent: ui }]
             assert(text(root).includes('backend-fixture'))
-            assert(text(ui).includes('ui-script-fixture'))
+            assert(text(ui).includes(require('../package.json').version))
             await navigate('#!/guide')
-            assert(!nodes(root).some(n => n.props && n.props.id === 'uiversion'))
+            assert(!nodes(root).some(n => n.props && n.props.id === 'bundled-ui-version'))
             await navigate('#!/invalid')
             assert.strictEqual(browser.location.hash, '#!/guide')
             assert.strictEqual(sources.length, 1)
@@ -225,19 +251,18 @@ async function run() {
         const failedApp = versionHost.renderer.createApp(Version, { dizquetv: { getVersion: () => Promise.reject(new Error('offline')) } })
         failedApp.mount(versionHost.root)
         await settle()
-        assert(nodes(versionHost.root).some(n => n.props && n.props.class === 'loader'))
+        assert(nodes(versionHost.root).some(n => n.props && n.props.role === 'alert'))
         failedApp.unmount()
         const deferredHost = host()
         let resolveVersion
         const versionPromise = new Promise(resolve => { resolveVersion = resolve })
         const deferredApp = deferredHost.renderer.createApp(Version, { dizquetv: { getVersion: () => versionPromise } })
         deferredApp.mount(deferredHost.root)
-        const ui = nodes(deferredHost.root).find(n => n.props && n.props.id === 'uiversion')
-        ui.children = [{ text: 'set-by-version-script', parent: ui }]
+        const ui = nodes(deferredHost.root).find(n => n.props && n.props.id === 'bundled-ui-version')
         resolveVersion({ dizquetv: 'backend', ffmpeg: 'ffmpeg', nodejs: 'node' })
         await versionPromise
         await vue.nextTick()
-        assert.strictEqual(text(ui), 'set-by-version-script')
+        assert.strictEqual(text(ui), require('../package.json').version)
         deferredApp.unmount()
         assert.strictEqual(typeof createShell, 'function')
     } finally {
