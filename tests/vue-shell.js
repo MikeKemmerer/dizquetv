@@ -46,7 +46,7 @@ async function settle() {
 }
 
 async function run() {
-    assert.deepStrictEqual(ROUTES, ['/guide', '/channels', '/library', '/player', '/settings', '/version', '/filler', '/custom-shows'])
+    assert.deepStrictEqual(ROUTES, ['/guide', '/channels', '/library', '/player', '/browser-tv', '/settings', '/version', '/filler', '/custom-shows'])
     assert.deepStrictEqual(parseHash('#!/settings?x=1#plex'), { path: '/settings', anchor: 'plex', redirect: false })
     assert.strictEqual(parseHash('#!/unknown').redirect, true)
     assert.strictEqual(parseHash('#!/').redirect, true)

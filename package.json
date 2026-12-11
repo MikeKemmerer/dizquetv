@@ -1,6 +1,6 @@
 {
   "name": "dizquetv",
-  "version": "2.0.0-beta.15",
+  "version": "2.0.0-beta.16",
   "description": "Create LiveTV channels from your Plex media",
   "main": "index.js",
   "scripts": {
@@ -38,6 +38,7 @@
     "node-ssdp": "6.0.0",
     "quickselect": "2.0.0",
     "random-js": "2.1.0",
+    "saxes": "6.0.0",
     "semver": "7.8.6",
     "unzipper": "^0.12.5",
     "vue": "3.5.47",

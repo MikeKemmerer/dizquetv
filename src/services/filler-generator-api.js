@@ -12,7 +12,7 @@ const transfer = promisify(pipeline);
 const key = value => typeof value === 'string' && /^\d{1,20}$/.test(value);
 const label = value => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 100) : '';
 
-function plexMusic(db, id, deadline = 30000) {
+function plexMusic(db, id, deadline = 30000, scopedToken) {
     if (typeof id !== 'string' || !/^[a-z0-9-]{1,80}$/i.test(id)) throw failure('FILLER_PLEX_CONNECTION', 404);
     const connection = db.getSourceConnection(id);
     let url;
@@ -30,8 +30,9 @@ function plexMusic(db, id, deadline = 30000) {
         let response;
         try {
             response = await axios.get(new URL(endpoint, url.origin).href, {
-                headers: { Accept: 'application/json', 'X-Plex-Token': connection.accessToken },
-                timeout: 10000, signal, maxRedirects: 0, maxContentLength: 1024 * 1024, proxy: false, ...config,
+                headers: { Accept: 'application/json', 'X-Plex-Token': scopedToken ?? connection.accessToken },
+                timeout: 10000, maxRedirects: 0, maxContentLength: 1024 * 1024, proxy: false, ...config,
+                signal: config.signal ? AbortSignal.any([signal, config.signal]) : signal,
             });
         } catch (error) {
             error.response?.data?.destroy?.();

@@ -139,7 +139,8 @@ async function run() {
     }, emptyRoot)
     await settle()
     assert(find(emptyRoot, (item) => item.type === 'input' && item.props.value === 'No channels found.'))
-    assert.strictEqual(find(emptyRoot, (item) => item.type === 'a'), null)
+    assert(!find(emptyRoot, (item) => item.type === 'a' && String(item.props.href).startsWith('./media-player/')))
+    assert(find(emptyRoot, (item) => item.type === 'a' && item.props.href === '#!/browser-tv'))
     destroyEmpty()
 
     console.log('Vue player and library checks passed')

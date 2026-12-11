@@ -1,4 +1,4 @@
-const ROUTES = Object.freeze(['/guide', '/channels', '/library', '/player', '/settings', '/version', '/filler', '/custom-shows'])
+const ROUTES = Object.freeze(['/guide', '/channels', '/library', '/player', '/browser-tv', '/settings', '/version', '/filler', '/custom-shows'])
 
 function parseHash(hash) {
     const match = /^#!(\/[^?#]*)(?:\?[^#]*)?(?:#(.*))?$/.exec(hash || '')

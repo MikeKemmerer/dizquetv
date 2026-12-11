@@ -147,9 +147,16 @@ async function run() {
                 }
                 if (pathname === '/api/generated-channels/music') {
                     const profile = url.searchParams.get('profile')
+                    const homeProfile = url.searchParams.get('homeProfile')
+                    if (url.searchParams.get('server') === 'home') {
+                        if (homeProfile) return send(200, [{ id: '7', name: `Home songs ${homeProfile}` }])
+                        return send(200, [{ id: 'connected', name: 'Owner' }, { id: '2', name: 'Second user' },
+                            { id: '4', name: 'Protected user' }, { id: '5', name: 'Unshared user', unavailable: true }])
+                    }
                     if (profile === 'primary') return send(200, [{ id: '7', name: 'Primary songs' }])
                     if (profile === 'shared') return send(200, [{ id: '7', name: 'Shared songs' }])
-                    return send(200, [{ id: 'primary', name: 'Primary profile' }, { id: 'shared', name: 'Shared profile' }])
+                    return send(200, [{ id: 'primary', name: 'Primary server' }, { id: 'shared', name: 'Shared server' },
+                        { id: 'home', name: 'Home server', homeProfiles: true }])
                 }
                 if (pathname === '/api/generated-channels/weather/locations' && req.method === 'POST') {
                     let body = ''
@@ -248,7 +255,7 @@ async function run() {
                 }
                 if (pathname === '/api/guide/now-next') {
                     return send(200, { updatedAt: Date.now(), channels: { 7: {
-                        now: { title: 'Synthetic on air' }, next: { title: 'Synthetic up next' },
+                        now: { title: 'Synthetic on air', episodeTitle: 'The Mystery Clock' }, next: { title: 'Synthetic up next' },
                     } } })
                 }
                 if (pathname === '/api/channel-editor/7/media-check' && req.method === 'POST') {
@@ -885,13 +892,26 @@ async function run() {
         const weatherstarZip = generatedSettings.getByLabel('WeatherStar US ZIP code')
         await weatherstarZip.fill('02108')
         assert.equal(await generatedSettings.getByLabel('US city or ZIP code').count(), 0)
-        assert.equal(await generatedSettings.getByLabel('Background music profile (optional)').count(), 0)
+        const background = generatedSettings.getByRole('group', { name: 'Background music (optional)' })
+        const plexServer = background.getByLabel('Plex server connection')
+        assert.equal(await plexServer.inputValue(), '')
         assert.equal(channels.get(7)._generatedChannel.type, 'weather')
         await generatedSettings.getByRole('button', { name: 'Save channel source' }).press('Enter')
         await generatedSettings.getByRole('status').getByText('Generated channel saved.').waitFor()
         assert.deepEqual(channels.get(7)._generatedChannel, { type: 'weatherstar', zip: '02108' })
+        await plexServer.selectOption('shared')
+        await background.getByLabel('Audio playlist').selectOption({ label: 'Shared songs' })
+        assert.equal(channels.get(7)._generatedChannel.music, undefined)
+        await generatedSettings.getByRole('button', { name: 'Save channel source' }).press('Enter')
+        await generatedSettings.getByRole('status').getByText('Generated channel saved.').waitFor()
+        assert.deepEqual(channels.get(7)._generatedChannel,
+            { type: 'weatherstar', zip: '02108', music: { id: 'shared', playlist: '7' } })
+        await plexServer.selectOption('')
+        await generatedSettings.getByRole('button', { name: 'Save channel source' }).press('Enter')
+        await generatedSettings.getByRole('status').getByText('Generated channel saved.').waitFor()
+        assert.deepEqual(channels.get(7)._generatedChannel, { type: 'weatherstar', zip: '02108' })
         await generatedSettings.getByLabel('Source', { exact: true }).selectOption('music')
-        const profile = generatedSettings.getByLabel('Linked Plex profile')
+        const profile = generatedSettings.getByLabel('Plex server connection')
         const playlist = generatedSettings.getByLabel('Audio playlist')
         assert(await playlist.isDisabled())
         await profile.selectOption('primary')
@@ -910,6 +930,18 @@ async function run() {
         assert.deepEqual(channels.get(7)._generatedChannel, {
             type: 'music', visual: 'waveform', playbackOrder: 'shuffle', music: { id: 'shared', playlist: '7' },
         })
+        await profile.selectOption('home')
+        const homeProfile = generatedSettings.getByLabel('Plex Home profile')
+        assert(await homeProfile.getByRole('option', { name: /Unshared user/ }).isDisabled())
+        await homeProfile.selectOption('2')
+        await playlist.selectOption({ label: 'Home songs 2' })
+        await homeProfile.selectOption('4')
+        await playlist.getByRole('option', { name: 'Home songs 4' }).waitFor({ state: 'attached' })
+        assert.equal(await playlist.inputValue(), '')
+        await playlist.selectOption({ label: 'Home songs 4' })
+        await generatedSettings.getByRole('button', { name: 'Save channel source' }).press('Enter')
+        await generatedSettings.getByRole('status').getByText('Generated channel saved.').waitFor()
+        assert.deepEqual(channels.get(7)._generatedChannel.music, { id: 'home', profile: '4', playlist: '7' })
         await generatedSettings.getByLabel('Source', { exact: true }).selectOption('')
         await generatedSettings.getByRole('button', { name: 'Save channel source' }).click()
         await generatedSettings.getByRole('status').getByText('Saved programming restored.').waitFor()
@@ -1313,11 +1345,28 @@ async function run() {
             const live = page.locator('.browser-tv video')
             await page.waitForFunction(() => document.querySelector('.browser-tv video').currentTime > .1)
             await stage.getByText('Synthetic on air', { exact: true }).waitFor()
+            await stage.getByRole('button', { name: 'Guide', exact: true }).click()
+            await stage.getByText('Now: Synthetic on air — The Mystery Clock', { exact: true }).waitFor()
+            await stage.getByText('Next: Synthetic up next', { exact: true }).waitFor()
             await stage.getByRole('button', { name: 'Quick settings' }).click()
             await stage.getByText('Shortcuts work', { exact: false }).waitFor()
             await live.focus()
             await stage.getByRole('button', { name: 'Stop watching' }).click()
             assert.equal(await live.getAttribute('src'), null)
+            await page.getByRole('link', { name: 'Open dedicated Browser TV' }).click()
+            await page.waitForURL('**/#!/browser-tv')
+            await page.getByRole('navigation', { name: 'Main navigation' }).waitFor({ state: 'detached' })
+            await page.getByLabel('Channel:', { exact: true }).selectOption('7')
+            await page.getByRole('button', { name: 'Watch fullscreen' }).press('Enter')
+            await page.waitForFunction(() => document.fullscreenElement?.classList.contains('browser-tv-dedicated'))
+            await page.waitForFunction(() => document.querySelector('.browser-tv video').currentTime > .1)
+            await stage.getByRole('button', { name: 'Guide', exact: true }).click()
+            await stage.getByRole('button', { name: /The Mystery Clock/ }).click()
+            assert(await stage.getByRole('button', { name: 'Guide', exact: true }).evaluate(el => el === document.activeElement))
+            await page.getByRole('button', { name: 'Exit fullscreen' }).click()
+            await page.waitForFunction(() => !document.fullscreenElement)
+            await page.getByRole('link', { name: 'Back to Player' }).click()
+            await page.waitForURL('**/#!/player')
         }
         assert.deepEqual(unexpected, [])
         assert.deepEqual(blocked, [])

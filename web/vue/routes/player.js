@@ -27,9 +27,10 @@ function endpointUrl(endpoint, channel) {
 
 module.exports = {
     name: 'PlayerRoute',
-    props: { dizquetv: { type: Object, required: true } },
+    props: { dizquetv: { type: Object, required: true }, dedicated: Boolean },
     setup(props) {
         const loading = ref(true)
+        const loadError = ref(false)
         const channelOptions = ref([{ id: undefined, description: 'Select a channel' }])
         const channelNumbers = ref([])
         const channel = ref(undefined)
@@ -41,6 +42,8 @@ module.exports = {
                 numbers = await props.dizquetv.getChannelNumbers()
             } catch (error) {
                 console.error(error)
+                loadError.value = true
+                loading.value = false
                 return
             }
 
@@ -53,9 +56,12 @@ module.exports = {
                 const channels = channelOptions.value.slice(1).sort((a, b) => a.id - b.id)
                 channelOptions.value = [placeholder, ...channels]
                 channelNumbers.value = channels.map((option) => option.id)
+                if (props.dedicated) channel.value = channelNumbers.value[0]
                 loading.value = false
             } catch (error) {
                 console.error(error)
+                loadError.value = true
+                loading.value = false
             }
         })
 
@@ -90,6 +96,15 @@ module.exports = {
                     }, channelOptions.value.map((option) => h('option', {
                         value: option.id === undefined ? '' : String(option.id)
                     }, option.description)))
+            if (props.dedicated) return h(BrowserTv, {
+                dedicated: true, channels: channelOptions.value, selected: selectedChannel, dizquetv: props.dizquetv,
+            }, {
+                tuner: () => h('div', { class: 'browser-tv-tuner' }, [
+                    h('label', { for: 'channel' }, 'Channel:'),
+                    loadError.value ? h('p', { role: 'alert' }, 'Channels could not be loaded. Reload to try again.') : channelSelect,
+                    h('a', { href: '#!/player' }, 'Back to Player'),
+                ]),
+            })
 
             const endpointSelect = h('select', {
                 id: 'endpoint',
@@ -117,6 +132,7 @@ module.exports = {
                     h('div', { class: 'col' }, [channelSelect])
                 ]),
                 h(BrowserTv, { channels: channelOptions.value, selected: selectedChannel, dizquetv: props.dizquetv }),
+                h('p', [h('a', { href: '#!/browser-tv' }, 'Open dedicated Browser TV')]),
                 h('h6', { class: 'mt-3' }, 'External player'),
                 h('div', { class: 'form-group row' }, [
                     h('label', { for: 'endpoint', class: 'col-form-label col-sm-2' }, 'Endpoint:'),

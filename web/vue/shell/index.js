@@ -99,6 +99,7 @@ function createShell(options) {
                         h('div', { class: 'alert alert-danger', role: 'alert' }, 'Channels route is not installed.')
                     break
                 case '/library': page = h(Library, { dizquetv: clients.dizquetv }); break
+                case '/browser-tv': return h(Player, { key: 'browser-tv', dizquetv: clients.dizquetv, dedicated: true })
                 case '/player': page = h(Player, { dizquetv: clients.dizquetv }); break
                 case '/settings': page = h(settingsPage(route.value.anchor), { key: route.value.anchor }); break
                 case '/version': page = h(Version, { dizquetv: clients.dizquetv }); break
@@ -106,7 +107,7 @@ function createShell(options) {
                 case '/custom-shows': page = collection(CustomShowsRoute); break
                 default: page = h('div', { class: 'alert alert-danger', role: 'alert' }, 'Unknown route.')
                 }
-                const menu = ['guide', 'channels', 'library', 'player', 'settings', 'version']
+                const menu = ['guide', 'channels', 'library', 'player', 'browser-tv', 'settings', 'version']
                 return h('div', { class: 'container-fluid app-shell' }, [
                     h('header', { class: 'app-header page-heading' }, [
                         h('h1', [
@@ -128,7 +129,7 @@ function createShell(options) {
                             h('a', {
                                 href: `#!/${id}`,
                                 'aria-current': route.value.path === `/${id}` ? 'page' : null
-                            }, t(`topMenu.${id}`))
+                            }, id === 'browser-tv' ? 'Browser TV' : t(`topMenu.${id}`))
                         )),
                         h('div', { class: 'action-group' }, [
                             h('a', { href: '/api/xmltv.xml' }, ['XMLTV ', h('span', { class: 'far fa-file-code', 'aria-hidden': 'true' })]),

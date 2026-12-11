@@ -343,9 +343,11 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
       const music = sourceServices.generatedChannels?.music;
       if (!music) return res.sendStatus(503);
       try {
+        if (req.query.server !== undefined) return res.json(req.query.homeProfile === undefined
+          ? await music.profiles(req.query.server) : await music.playlists(req.query.server, req.query.homeProfile));
         return res.json(req.query.profile === undefined ? music.connections() : await music.playlists(req.query.profile));
       } catch {
-        return res.status(502).json({ error: 'Audio playlists are unavailable for this linked Plex profile.' });
+        return res.status(502).json({ error: 'Plex Home profiles or audio playlists are unavailable for this selection.' });
       }
     });
     router.put('/api/channel-editor/:number/generated', sourceEditorLimit, async (req, res) => {

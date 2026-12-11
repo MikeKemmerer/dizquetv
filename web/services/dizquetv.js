@@ -34,6 +34,8 @@ function createClient(request, defer) {
         getVersionUpdates: refresh => $http.get(`/api/version/updates${refresh ? '?refresh=1' : ''}`).then(d => d.data),
         getChannelEditor: number => $http.get(`/api/channel-editor/${number}`).then(d => d.data),
         generatedMusic: profile => $http.get(`/api/generated-channels/music${profile ? `?profile=${encodeURIComponent(profile)}` : ''}`).then(d => d.data),
+        generatedMusicProfiles: server => $http.get(`/api/generated-channels/music?server=${encodeURIComponent(server)}`).then(d => d.data),
+        generatedProfilePlaylists: (server, profile) => $http.get(`/api/generated-channels/music?server=${encodeURIComponent(server)}&homeProfile=${encodeURIComponent(profile)}`).then(d => d.data),
         searchWeatherLocations: query => $http({
             method: 'POST', url: '/api/generated-channels/weather/locations',
             data: toJson({ query }), headers: { 'Content-Type': 'application/json; charset=utf-8' },
