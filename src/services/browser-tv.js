@@ -35,8 +35,13 @@ function browserTv({ getChannel, binary, port, maxViewers = 2,
         res.on('close', stop);
         timeout = setTimeout(stop, 25000);
         try {
-            if (!await getChannel(number)) return stop(404);
+            const channel = await getChannel(number);
+            if (!channel) return stop(404);
             if (stopped) return;
+            if (channel._generatedChannel?.type === 'weatherstar') {
+                clearTimeout(timeout);
+                timeout = setTimeout(stop, 75000);
+            }
             const executable = binary();
             process = launch(executable, [
                 '-hide_banner', '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'pipe',

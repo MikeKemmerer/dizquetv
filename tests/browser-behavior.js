@@ -145,7 +145,12 @@ async function run() {
                     else channel._generatedChannel = payload.definition
                     return send(200, { revision: `revision-${writes.length}-${externalRevision}` })
                 }
-                if (pathname === '/api/generated-channels/music') return send(200, [])
+                if (pathname === '/api/generated-channels/music') {
+                    const profile = url.searchParams.get('profile')
+                    if (profile === 'primary') return send(200, [{ id: '7', name: 'Primary songs' }])
+                    if (profile === 'shared') return send(200, [{ id: '7', name: 'Shared songs' }])
+                    return send(200, [{ id: 'primary', name: 'Primary profile' }, { id: 'shared', name: 'Shared profile' }])
+                }
                 if (pathname === '/api/generated-channels/weather/locations' && req.method === 'POST') {
                     let body = ''
                     for await (const chunk of req) body += chunk
@@ -876,6 +881,35 @@ async function run() {
         await generatedSettings.getByRole('button', { name: 'Save channel source' }).click()
         await generatedSettings.getByRole('status').getByText('Generated channel saved.').waitFor()
         assert.equal(channels.get(7)._generatedChannel.locations[0].longitude, -75)
+        await generatedSettings.getByLabel('Source', { exact: true }).selectOption('weatherstar')
+        const weatherstarZip = generatedSettings.getByLabel('WeatherStar US ZIP code')
+        await weatherstarZip.fill('02108')
+        assert.equal(await generatedSettings.getByLabel('US city or ZIP code').count(), 0)
+        assert.equal(await generatedSettings.getByLabel('Background music profile (optional)').count(), 0)
+        assert.equal(channels.get(7)._generatedChannel.type, 'weather')
+        await generatedSettings.getByRole('button', { name: 'Save channel source' }).press('Enter')
+        await generatedSettings.getByRole('status').getByText('Generated channel saved.').waitFor()
+        assert.deepEqual(channels.get(7)._generatedChannel, { type: 'weatherstar', zip: '02108' })
+        await generatedSettings.getByLabel('Source', { exact: true }).selectOption('music')
+        const profile = generatedSettings.getByLabel('Linked Plex profile')
+        const playlist = generatedSettings.getByLabel('Audio playlist')
+        assert(await playlist.isDisabled())
+        await profile.selectOption('primary')
+        await playlist.selectOption({ label: 'Primary songs' })
+        await profile.selectOption('shared')
+        await playlist.getByRole('option', { name: 'Shared songs' }).waitFor({ state: 'attached' })
+        assert.equal(await playlist.inputValue(), '')
+        await playlist.selectOption({ label: 'Shared songs' })
+        const linear = generatedSettings.getByRole('radio', { name: 'Playlist order' })
+        assert(await linear.isChecked())
+        await linear.press('ArrowDown')
+        assert(await generatedSettings.getByRole('radio', { name: 'Shuffle each loop' }).isChecked())
+        assert.equal(channels.get(7)._generatedChannel.type, 'weatherstar')
+        await generatedSettings.getByRole('button', { name: 'Save channel source' }).press('Enter')
+        await generatedSettings.getByRole('status').getByText('Generated channel saved.').waitFor()
+        assert.deepEqual(channels.get(7)._generatedChannel, {
+            type: 'music', visual: 'waveform', playbackOrder: 'shuffle', music: { id: 'shared', playlist: '7' },
+        })
         await generatedSettings.getByLabel('Source', { exact: true }).selectOption('')
         await generatedSettings.getByRole('button', { name: 'Save channel source' }).click()
         await generatedSettings.getByRole('status').getByText('Saved programming restored.').waitFor()
