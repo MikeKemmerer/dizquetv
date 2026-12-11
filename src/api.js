@@ -358,7 +358,8 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
         if (definition && db['ffmpeg-settings'].find()[0].enableFFMPEGTranscoding !== true) {
           throw new RangeError('Generated channels require FFmpeg transcoding.');
         }
-        const state = await configureGenerated(definition, sourceServices.generatedChannels.music);
+        const state = await configureGenerated(definition, sourceServices.generatedChannels.music,
+          zip => Boolean(sourceServices.generatedChannels.weatherstar?.(req.params.number, zip)));
         const saved = await channelService.setGeneratedChannel(req.params.number, expected, state);
         return res.json({ revision: saved._revision, definition: saved._generatedChannel ?? null });
       } catch (error) {
@@ -408,7 +409,8 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
           if (db['ffmpeg-settings'].find()[0].enableFFMPEGTranscoding !== true) {
             throw new RangeError('Generated channels require FFmpeg transcoding.');
           }
-          generatedState = await configureGenerated(generatedDefinition, sourceServices.generatedChannels.music);
+          generatedState = await configureGenerated(generatedDefinition, sourceServices.generatedChannels.music,
+            zip => Boolean(sourceServices.generatedChannels.weatherstar?.(channel.number, zip)));
         } catch (error) {
           if (error instanceof RangeError) return res.status(400).json({ error: error.message });
           if (error.code?.startsWith('FILLER_PLEX_')) return res.status(502).json({ error: 'The linked Plex playlist is unavailable.' });

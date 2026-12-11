@@ -3,7 +3,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { Transform, pipeline } = require('node:stream');
-const { GUIDE_REFRESH, guideWindow, guideBoard, renderGuide } = require('./generated-guide');
+const { Random } = require('random-js');
+const { GUIDE_REFRESH, guideDisplay, guideWindow, guideBoard, renderGuide } = require('./generated-guide');
+const random = new Random();
 const ART_SIZE = 384;
 const DEFAULT_ART = Buffer.concat([Buffer.from(`P6\n${ART_SIZE} ${ART_SIZE}\n255\n`),
     Buffer.alloc(ART_SIZE * ART_SIZE * 3, 35)]);
@@ -11,13 +13,35 @@ const DEFAULT_ART = Buffer.concat([Buffer.from(`P6\n${ART_SIZE} ${ART_SIZE}\n255
 const text = (value, limit) => String(value ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, limit);
 const stamp = date => Number.isFinite(date) ? new Date(date).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'Unavailable';
 
-async function configureGenerated(value, music) {
+function weatherstarSource(number, zip, env = process.env) {
+    if (!/^[1-9]\d{0,8}$/.test(String(number))) return null;
+    if (typeof zip !== 'string' || !/^\d{5}$/.test(zip)) return null;
+    const origin = env[`DIZQUETV_WS4KP_ORIGIN_${number}`] ?? env.DIZQUETV_WS4KP_ORIGIN;
+    if (!origin) return null;
+    try {
+        const url = new URL(origin);
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+            url.search || url.hash || url.pathname !== '/') return null;
+        return new URL(`/zip/${zip}/stream/stream.m3u8`, url).href;
+    } catch { return null; }
+}
+
+async function configureGenerated(value, music, weatherstarAvailable = () => false) {
     if (value === null) return null;
-    if (!value || !['guide', 'weather', 'music'].includes(value.type)) throw new RangeError('Choose a supported generated channel type.');
+    if (!value || !['guide', 'weather', 'weatherstar', 'music'].includes(value.type)) throw new RangeError('Choose a supported generated channel type.');
+    if (value.type === 'weatherstar') {
+        if (typeof value.zip !== 'string' || !/^\d{5}$/.test(value.zip)) throw new RangeError('Enter a five-digit US ZIP code.');
+        if (!weatherstarAvailable(value.zip)) throw new RangeError('Set a WeatherStar capture origin on the dizqueTV server before saving.');
+        return { type: 'weatherstar', zip: value.zip };
+    }
+    const playbackOrder = value.playbackOrder === undefined ? 'linear' : value.playbackOrder;
+    if (value.type === 'music' && !['linear', 'shuffle'].includes(playbackOrder)) {
+        throw new RangeError('Choose playlist order or shuffle.');
+    }
     const sound = value.music ? { music: await music.bind(value.music.id, value.music.playlist) } : {};
     if (value.type === 'music') {
         if (!sound.music || !['artwork', 'waveform', 'black'].includes(value.visual)) throw new RangeError('Select a playlist and music display.');
-        return { type: 'music', visual: value.visual, ...sound };
+        return { type: 'music', visual: value.visual, playbackOrder, ...sound };
     }
     if (value.type === 'guide') return { type: 'guide', ...sound };
     if (!Array.isArray(value.locations) || !value.locations.length || value.locations.length > 8) {
@@ -41,8 +65,10 @@ async function weatherBoard(forecast, locations, now) {
 }
 
 class GeneratedChannels {
-    constructor({ binary, font, guide, forecast, music, now = Date.now, launch = spawn }) {
-        Object.assign(this, { binary, font, guide, forecast, music, now, launch });
+    constructor({ binary, font, guide, forecast, music, now = Date.now, launch = spawn, weatherstar = weatherstarSource,
+        guideTimeZone = process.env.DIZQUETV_GUIDE_TIME_ZONE || undefined, shuffle = tracks => random.shuffle(tracks) }) {
+        Object.assign(this, { binary, font, guide, forecast, music, now, launch, weatherstar, shuffle });
+        this.guideDisplay = guideDisplay(guideTimeZone);
         this.active = new Map();
         this.closed = false;
     }
@@ -56,8 +82,10 @@ class GeneratedChannels {
         }
         if (this.closed || (!job && this.active.size >= 2)) return res.status(503).send('Generated channel capacity reached.');
         if (!job) {
+            const bridge = definition.type === 'weatherstar' ? this.weatherstar(channel.number, definition.zip) : null;
+            if (definition.type === 'weatherstar' && !bridge) return res.status(503).send('WeatherStar bridge is not configured.');
             job = { number: channel.number, revision: channel._revision, definition, name: channel.name,
-                viewers: new Set(), abort: new AbortController() };
+                viewers: new Set(), abort: new AbortController(), bridge };
             this.active.set(job.number, job);
             job.done = this.run(job).catch(() => this.stop(job)).finally(async () => {
                 if (job.dir) await fs.rm(job.dir, { recursive: true, force: true });
@@ -77,8 +105,9 @@ class GeneratedChannels {
     async updateBoard(job) {
         const now = this.now();
         if (job.definition.type === 'guide') {
-            const window = guideWindow(now, job.guideStep ?? 0);
-            await renderGuide(job, guideBoard(this.guide(window), job.name, now, window), this.binary(), this.launch);
+            const window = guideWindow(now, job.guideStep ?? 0, this.guideDisplay);
+            const board = guideBoard(this.guide(window), job.name, now, window, this.guideDisplay);
+            await renderGuide(job, board, this.binary(), this.launch);
             job.guideStep = window.step + 1;
             return;
         }
@@ -101,7 +130,9 @@ class GeneratedChannels {
                 await this.decode(job);
                 continue;
             }
-            for (const track of tracks) {
+            const cycle = job.definition.type === 'music' && job.definition.playbackOrder === 'shuffle'
+                ? this.shuffle(tracks.slice()) : tracks;
+            for (const track of cycle) {
                 if (job.stopped) return;
                 job.track = track;
                 if (!await this.decode(job, track) && !job.stopped) {
@@ -194,6 +225,7 @@ class GeneratedChannels {
     }
 
     async run(job) {
+        if (job.bridge) return this.runWeatherstar(job);
         job.dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dizquetv-board-'));
         if (job.stopped) return;
         await fs.copyFile(this.font, path.join(job.dir, 'font.ttf'));
@@ -243,12 +275,7 @@ class GeneratedChannels {
             if (!job.stopped) schedule();
         };
         schedule();
-        encoder.stdout.on('data', chunk => {
-            for (const viewer of job.viewers) {
-                if (viewer.writableLength + chunk.length > 512 * 1024) viewer.destroy();
-                else viewer.write(chunk);
-            }
-        });
+        encoder.stdout.on('data', chunk => this.broadcast(job, chunk));
         try {
             await new Promise(resolve => {
                 encoder.once('error', resolve);
@@ -259,6 +286,52 @@ class GeneratedChannels {
             clearTimeout(timer);
             if (guide) await pendingRefresh;
             await audio;
+        }
+    }
+
+    async runWeatherstar(job) {
+        const encoder = job.encoder = this.launch(this.binary(), [
+            '-hide_banner', '-loglevel', 'error', '-nostdin', '-re',
+            '-protocol_whitelist', 'http,https,tcp,tls', '-rw_timeout', '60000000',
+            '-f', 'hls', '-i', job.bridge, '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy',
+            '-mpegts_flags', '+resend_headers', '-muxdelay', '0', '-f', 'mpegts', 'pipe:1',
+        ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+        const fail = () => {
+            for (const viewer of job.viewers) {
+                if (!viewer.headersSent && !viewer.destroyed) {
+                    job.viewers.delete(viewer);
+                    viewer.status(502).type('text').send('The WeatherStar bridge is not streaming.');
+                }
+            }
+            this.stop(job);
+        };
+        let deadline = setTimeout(fail, 65000);
+        let started = false;
+        encoder.stdout.on('data', chunk => {
+            if (!job.stopped) {
+                if (!started) {
+                    clearTimeout(deadline);
+                    deadline = setTimeout(fail, 20000);
+                    started = true;
+                } else deadline.refresh();
+                this.broadcast(job, chunk);
+            }
+        });
+        try {
+            await new Promise(resolve => {
+                encoder.on('error', () => {});
+                encoder.once('close', resolve);
+            });
+        } finally {
+            clearTimeout(deadline);
+            if (!job.stopped) fail();
+        }
+    }
+
+    broadcast(job, chunk) {
+        for (const viewer of job.viewers) {
+            if (viewer.writableLength + chunk.length > 512 * 1024) viewer.destroy();
+            else viewer.write(chunk);
         }
     }
 
@@ -280,4 +353,4 @@ class GeneratedChannels {
     }
 }
 
-module.exports = { GeneratedChannels, configureGenerated, weatherBoard };
+module.exports = { GeneratedChannels, configureGenerated, weatherBoard, weatherstarSource };

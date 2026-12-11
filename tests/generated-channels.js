@@ -1,13 +1,15 @@
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { Readable } = require('node:stream');
+const fs = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
 const express = require('express');
 const { router } = require('../src/video');
 const { browserTv } = require('../src/services/browser-tv');
-const { GeneratedChannels, configureGenerated, weatherBoard } = require('../src/services/generated-channel');
-const { guideCells, guideBoard, guideWindow } = require('../src/services/generated-guide');
+const { GeneratedChannels, configureGenerated, weatherBoard, weatherstarSource } = require('../src/services/generated-channel');
+const { guideCells, guideBoard, guideDisplay, guideWindow } = require('../src/services/generated-guide');
 const TVGuideService = require('../src/services/tv-guide-service');
 
 async function run() {
@@ -43,6 +45,30 @@ async function run() {
     assert(guideBoard({}, 'Guide', now, window).labels.some(({ contents }) => contents === 'No guide listings available'));
     assert(guideBoard({ ...snapshot, updatedAt: now - 31 * minute }, 'Guide', now, window)
         .labels.some(({ contents }) => contents.startsWith('Stale guide:')));
+    const pacific = guideDisplay('America/Los_Angeles');
+    const utc = guideDisplay('UTC');
+    const midnight = Date.parse('2026-01-02T07:45:00Z');
+    const pacificWindow = guideWindow(midnight, 0, pacific);
+    assert.deepEqual(pacificWindow, guideWindow(midnight, 0, utc));
+    const midnightSnapshot = { updatedAt: midnight - minute, rows: [{
+        number: '1', name: 'Lunar', programs: [{ title: 'Midnight Film',
+            start: midnight, stop: midnight + 30 * minute }],
+    }] };
+    const pacificMidnight = guideBoard(midnightSnapshot, 'Guide', midnight, pacificWindow, pacific);
+    assert.deepEqual(pacificMidnight.filters, guideBoard(midnightSnapshot, 'Guide', midnight, pacificWindow, utc).filters);
+    assert.deepEqual(pacificMidnight.labels.slice(1, 6).map(label => label.contents),
+        ['Thu, Jan 1', '11:45 PM', '11:30 PM PST', '12:00 AM PST', '12:30 AM PST']);
+    assert.equal(pacificMidnight.labels.at(-1).contents, 'Guide updated: Thu, Jan 1, 11:44 PM PST');
+    for (const [instant, ticks] of [
+        ['2026-03-08T09:45:00Z', ['1:30 AM PST', '3:00 AM PDT', '3:30 AM PDT']],
+        ['2026-11-01T08:45:00Z', ['1:30 AM PDT', '1:00 AM PST', '1:30 AM PST']],
+    ]) {
+        const ts = Date.parse(instant);
+        assert.deepEqual(guideBoard({}, 'Guide', ts, guideWindow(ts, 0, pacific), pacific)
+            .labels.slice(3, 6).map(label => label.contents), ticks);
+    }
+    const nepal = guideDisplay('Asia/Kathmandu');
+    assert.equal(guideWindow(midnight + 5 * minute, 0, nepal).start, midnight);
     const locations = [{ name: 'North', latitude: 40, longitude: -75 }, { name: 'South', latitude: 35, longitude: -80 }];
     const forecast = async latitude => ({ state: 'stale', updatedAt: now,
         periods: [{ name: 'Tonight', temperature: latitude, unit: 'F', summary: 'Cloudy' }] });
@@ -52,6 +78,59 @@ async function run() {
     await assert.rejects(configureGenerated({ type: 'weather', locations: [{ ...locations[0], latitude: '40' }] }),
         /valid coordinates/);
     assert.deepEqual(await configureGenerated({ type: 'weather', locations }), { type: 'weather', locations });
+    const env = { DIZQUETV_WS4KP_ORIGIN: 'http://bridge:9798', DIZQUETV_WS4KP_ORIGIN_5: 'https://other.example' };
+    assert.equal(weatherstarSource(5, '02108', env), 'https://other.example/zip/02108/stream/stream.m3u8');
+    assert.equal(weatherstarSource(6, '63101', env), 'http://bridge:9798/zip/63101/stream/stream.m3u8');
+    for (const origin of ['file:///tmp/', 'http://user:pass@bridge', 'http://bridge/other', 'http://bridge?private=yes']) {
+        assert.equal(weatherstarSource(5, '02108', { ...env, DIZQUETV_WS4KP_ORIGIN_5: origin }), null);
+    }
+    for (const zip of [2108, '02108/abc', '']) {
+        assert.equal(weatherstarSource(5, zip, env), null);
+        await assert.rejects(configureGenerated({ type: 'weatherstar', zip }, null, () => true), /five-digit/);
+    }
+    await assert.rejects(configureGenerated({ type: 'weatherstar', zip: '02108', url: env.DIZQUETV_WS4KP_ORIGIN }),
+        /capture origin/);
+
+    const music = { id: 'shared', playlist: '7' };
+    const definition = { type: 'music', visual: 'black', music };
+    const provider = { bind: async (id, playlist) => {
+        assert.deepEqual({ id, playlist }, music);
+        return { ...music, access: 'synthetic-grant' };
+    } };
+    await assert.rejects(configureGenerated({ ...definition, playbackOrder: 'invalid' }), /playlist order or shuffle/);
+    for (const playbackOrder of [undefined, 'linear', 'shuffle']) {
+        assert.deepEqual(await configureGenerated({ ...definition, playbackOrder }, provider), {
+            ...definition, playbackOrder: playbackOrder || 'linear', music: { ...music, access: 'synthetic-grant' },
+        });
+    }
+
+    const playlist = Object.freeze(['A', 'B', 'C']);
+    for (const [type, playbackOrder, expected] of [
+        ['music', undefined, 'ABCABC'], ['music', 'linear', 'ABCABC'],
+        ['music', 'shuffle', 'BCACAB'], ['guide', 'shuffle', 'ABCABC'],
+    ]) {
+        let cycles = 0;
+        const job = { definition: { type, playbackOrder, music }, abort: new AbortController() };
+        const playback = new GeneratedChannels({
+            music: { tracks: async bound => {
+                assert.equal(bound, music);
+                assert(++cycles <= 2);
+                return playlist;
+            } },
+            shuffle: tracks => {
+                tracks.push(...tracks.splice(0, cycles));
+                return tracks;
+            },
+        });
+        const played = [];
+        playback.decode = async (_job, track) => {
+            played.push(track);
+            if (played.length === 6) job.stopped = true;
+            return true;
+        };
+        await playback.audio(job);
+        assert.equal(played.join(''), expected);
+    }
 
     if (process.env.GENERATED_CHANNEL_INTEGRATION !== '1') {
         console.log('Generated channel validation, guide content and weather rotation checks passed.');
@@ -59,10 +138,14 @@ async function run() {
     }
     const binary = process.env.FFMPEG_PATH || 'ffmpeg';
     const audio = tone();
-    let encoders = 0, tracks = 0;
+    const bridgeFiles = await createBridgeFiles(binary);
+    let encoders = 0, tracks = 0, remuxes = 0;
     const generated = new GeneratedChannels({
         binary: () => binary, font: path.join(__dirname, '../resources/font.ttf'), now: () => now,
+        guideTimeZone: 'America/Los_Angeles',
         guide: request => guide.getBroadcastGuide(request),
+        weatherstar: (number, zip) => number === 5 || number === 7 ?
+            `http://127.0.0.1:${server.address().port}/zip/${zip}/${number === 5 ? 'stream' : 'offline'}/stream.m3u8` : null,
         forecast, music: {
             tracks: async () => [{ bytes: audio.length, duration: 2000, title: 'Synthetic tone', artist: 'Fixture' }],
             open: async () => { tracks++; return Readable.from([audio]); }, check() {},
@@ -70,12 +153,20 @@ async function run() {
         },
         launch(command, args, options) {
             if (args.includes('libx264')) encoders++;
+            if (args.includes('hls')) remuxes++;
             return spawn(command, args, options);
         },
     });
     const configs = [null, { type: 'guide', music: {} }, { type: 'weather', locations, music: {} },
-        { type: 'music', visual: 'waveform', music: {} }, { type: 'music', visual: 'artwork', music: {} }];
+        { type: 'music', visual: 'waveform', music: {} }, { type: 'music', visual: 'artwork', music: {} },
+        ...Array.from({ length: 3 }, () => ({ type: 'weatherstar', zip: '02108' }))];
     const app = express();
+    app.get('/zip/02108/stream/:file', (req, res) => {
+        const file = bridgeFiles.get(req.params.file);
+        if (!file) return res.sendStatus(404);
+        if (req.params.file.endsWith('.m3u8')) res.type('application/vnd.apple.mpegurl');
+        return res.send(file);
+    });
     const channels = { getChannel: async number => configs[number] ?
         { number, _revision: 'fixture', name: `Channel ${number}`, _generatedChannel: configs[number] } : null };
     app.use(router(channels, {}, { 'ffmpeg-settings': { find: () => [{ enableFFMPEGTranscoding: true }] } },
@@ -114,6 +205,12 @@ async function run() {
         for (let i = 0; generated.active.size && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 20));
         assert.equal(generated.active.size, 0);
         await Promise.all([watch(1, '/api/browser-tv'), watch(2, '/api/browser-tv')]);
+        for (let i = 0; generated.active.size && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 20));
+        assert.equal((await fetch(`${url}/video?channel=6`)).status, 503);
+        assert.equal((await fetch(`${url}/video?channel=7`)).status, 502);
+        const before = remuxes;
+        await Promise.all([watch(5), watch(5, '/api/browser-tv')]);
+        assert.equal(remuxes - before, 1, 'External and Browser TV viewers did not share the WeatherStar bridge');
     } finally {
         const deadline = setTimeout(() => {
             console.error('Generated channel shutdown did not drain');
@@ -128,7 +225,18 @@ async function run() {
             });
         } finally { clearTimeout(deadline); }
     }
-    console.log('Generated guide and weather decoded through external and Browser TV routes; shared playback drained.');
+    console.log('Generated guide, weather and WeatherStar decoded through external and Browser TV routes; shared playback drained.');
+}
+
+async function createBridgeFiles(binary) {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dizquetv-weatherstar-test-'));
+    try {
+        execFileSync(binary, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=blue:s=320x180:r=10',
+            '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '12',
+            '-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p', '-g', '20', '-c:a', 'aac',
+            '-f', 'hls', '-hls_time', '2', '-hls_list_size', '0', 'stream.m3u8'], { cwd: dir, timeout: 10000 });
+        return new Map(await Promise.all((await fs.readdir(dir)).map(async name => [name, await fs.readFile(path.join(dir, name))])));
+    } finally { await fs.rm(dir, { recursive: true, force: true }); }
 }
 
 function tone() {

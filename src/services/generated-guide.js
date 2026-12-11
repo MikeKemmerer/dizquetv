@@ -6,13 +6,22 @@ const ROWS = 8;
 const GUIDE_REFRESH = 6000;
 const LEFT = 48, STATION = 176, GRID = 1008, TOP = 144, ROW = 64;
 const RIGHT = LEFT + STATION + GRID;
-const time = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
-const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
-function guideWindow(now, step) {
-    const local = new Date(now);
-    const start = now - (local.getMinutes() % 30) * 60000 - local.getSeconds() * 1000 - local.getMilliseconds();
+function guideDisplay(timeZone) {
+    return {
+        clock: new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', minute: '2-digit' }),
+        time: new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }),
+        weekday: new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short', month: 'short', day: 'numeric' }),
+        minute: new Intl.DateTimeFormat('en-US', { timeZone, minute: 'numeric' }),
+    };
+}
+const defaultDisplay = guideDisplay();
+
+function guideWindow(now, step, display = defaultDisplay) {
+    const minute = Number(display.minute.format(now));
+    const date = new Date(now);
+    const start = now - (minute % 30) * 60000 - date.getUTCSeconds() * 1000 - date.getUTCMilliseconds();
     return { start, end: start + 3 * HALF_HOUR, step, limit: ROWS };
 }
 
@@ -62,7 +71,7 @@ function fit(value, width, size, lines = 1) {
     return result;
 }
 
-function guideBoard(snapshot, name, now, { start, end }) {
+function guideBoard(snapshot, name, now, { start, end }, { clock, time, weekday } = defaultDisplay) {
     const filters = [], labels = [];
     const box = (x, y, w, h, color) => {
         if (w > 0 && h > 0) filters.push(`drawbox=x=${x}:y=${y}:w=${w}:h=${h}:color=0x${color}:t=fill`);
@@ -79,7 +88,7 @@ function guideBoard(snapshot, name, now, { start, end }) {
     label(name, LEFT + 16, 44, 736, 36);
     label(weekday.format(now), RIGHT - 320, 52, 320, 24);
     box(LEFT, 104, RIGHT - LEFT, 40, '263b65');
-    label(time.format(now), LEFT + 12, 114, STATION - 24, 20, 1, 'ffcd70');
+    label(clock.format(now), LEFT + 12, 114, STATION - 24, 20, 1, 'ffcd70');
     for (let slot = 0; slot < 3; slot++) {
         const instant = start + slot * HALF_HOUR;
         const x = position(instant);
@@ -138,4 +147,4 @@ async function renderGuide(job, board, binary, launch) {
     if (!job.stopped) await fs.rename(path.join(job.dir, 'guide-next.png'), path.join(job.dir, 'guide.png'));
 }
 
-module.exports = { GUIDE_REFRESH, guideWindow, guideCells, guideBoard, renderGuide };
+module.exports = { GUIDE_REFRESH, guideDisplay, guideWindow, guideCells, guideBoard, renderGuide };

@@ -109,7 +109,9 @@ async function run() {
         } })
         app.use(router({ 'ffmpeg-settings': { find: () => [ffmpeg] }, 'plex-settings': { find: () => [plex] } },
             service, {}, {}, {}, {}, {}, {}, {}, { hardBreakSchedule: new HardBreakSchedule(service),
-                generatedChannels: {}, weatherLocations: lookupWeather }))
+                generatedChannels: { weatherstar: (number, zip) => [32, 33].includes(Number(number)) && zip === '02108'
+                    ? 'http://bridge:9798/zip/02108/stream/stream.m3u8' : null },
+                weatherLocations: lookupWeather }))
         server = await new Promise(resolve => {
             const listener = app.listen(0, '127.0.0.1', () => resolve(listener))
         })
@@ -141,6 +143,15 @@ async function run() {
         const guideInput = { ...channel, number: 31, name: 'Synthetic Guide', programs: [] }
         const guideEmpty = (await request('/api/channel-editor/31')).value
         const guideDefinition = { type: 'guide' }
+        const weatherstarState = { type: 'weatherstar', zip: '02108' }
+        const weatherstar = { ...weatherstarState, url: 'http://ignored.invalid/feed', music: { id: 'ignored' } }
+        assert.equal((await createGenerated(guideInput, guideEmpty, weatherstar)).status, 400)
+        const weatherstarInput = { ...guideInput, number: 33 }
+        const weatherstarEmpty = (await request('/api/channel-editor/33')).value
+        assert.equal((await createGenerated(weatherstarInput, weatherstarEmpty, weatherstar)).status, 200)
+        const weatherstarSaved = (await request('/api/channel-editor/33')).value.channel
+        assert.deepEqual(weatherstarSaved._generatedChannel, weatherstarState)
+        await service.deleteChannel(33)
         assert.equal((await createGenerated(guideInput, guideEmpty, { type: 'sports' })).status, 400)
         assert.equal((await createGenerated(guideInput, guideEmpty, { type: 'weather',
             locations: [{ name: 'Invalid', latitude: 91, longitude: 0 }] })).status, 400)
@@ -167,9 +178,16 @@ async function run() {
             const weatherInput = { ...channel, number: 32, name: 'Synthetic Weather', programs }
             const expected = (await request('/api/channel-editor/32')).value
             assert.equal((await createGenerated(weatherInput, expected, weather)).status, 200)
-            const created = (await request('/api/channel-editor/32')).value.channel
+            const weatherSnapshot = (await request('/api/channel-editor/32')).value
+            const created = weatherSnapshot.channel
             assert.deepEqual(created._generatedChannel, weather)
             assert.deepEqual(created.programs, programs.length ? programs : guide.channel.programs)
+            const switched = await request('/api/channel-editor/32/generated', 'PUT', {
+                expected: weatherSnapshot, definition: weatherstar,
+            })
+            assert.equal(switched.status, 200)
+            assert.deepEqual(switched.value.definition, weatherstarState)
+            assert.deepEqual((await service.getChannel(32)).programs, created.programs)
             await service.deleteChannel(32)
         }
         await service.saveChannel(19, { ...channel, number: 19 })

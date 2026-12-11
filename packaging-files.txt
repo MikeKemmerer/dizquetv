@@ -9,6 +9,7 @@ resources/default-custom.css
 resources/dizquetv.png
 resources/favicon.svg
 resources/font.ttf
+tools/weatherstar-capture.cjs
 resources/fontawesome-free-5.15.4-web.zip
 resources/generic-error-screen.png
 resources/generic-music-screen.png

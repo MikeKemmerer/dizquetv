@@ -26,7 +26,7 @@ mkdir "$APP"
 # Require an explicit review of additions rather than accidentally shipping
 # newly tracked credentials or silently omitting newly added assets.
 if command -v git >/dev/null 2>&1 && [ "$(git rev-parse --show-toplevel 2>/dev/null || :)" = "$ROOT" ]; then
-    git ls-files -- LICENSE index.js package.json package-lock.json src locales resources web \
+    git ls-files -- LICENSE index.js package.json package-lock.json src locales resources tools/weatherstar-capture.cjs web \
         | grep -v '\.test\.js$' | LC_ALL=C sort > "$WORK/tracked"
     LC_ALL=C sort packaging-files.txt > "$WORK/manifest"
     if ! cmp -s "$WORK/tracked" "$WORK/manifest"; then

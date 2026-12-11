@@ -572,11 +572,16 @@ scrolling listings, rotating US weather from Weather.gov, or music from an
 authorized linked Plex profile's playlist. The guide and weather modes can
 also use Plex background music without restarting it on visual updates.
 The Guide channel shows the same cached listings as the web guide in a
-90-minute grid with half-hour headers, a clock in the server's local time,
-and airtime-sized program blocks. The station list advances one row at a
-time when there are more than eight stations.
-Music channels can show album artwork, a waveform or a black screen. Switching
-back to saved programming restores the existing lineup. Use **Save channel source**
+90-minute grid with half-hour headers and airtime-sized program blocks. Set
+`DIZQUETV_GUIDE_TIME_ZONE` to the IANA timezone used for viewing and editing
+programming (for example `America/Los_Angeles`); it defaults to the server's
+local timezone. This changes only the display, not airing times. The station
+list advances one row at a time when there are more than eight stations.
+Music channels can show album artwork, a waveform or a black screen. Set
+**Playback order** to **Playlist order** (the default) or **Shuffle each loop**.
+Choose any connection already linked in **Settings → Plex**; only audio
+playlists accessible to that connection are shown. Switching back to saved
+programming restores the existing lineup. Use **Save channel source**
 to apply the choice without changing the saved lineup.
 
 For **US weather**, search by city (optionally with its state) or five-digit
@@ -586,8 +591,32 @@ coordinates manually. The lookup sends the search text to
 [GeoNames](https://www.geonames.org/) data and is intended for non-commercial
 use. Forecasts still come from Weather.gov.
 
+For the retro **WeatherStar (WS4KP)** display, run
+[WS4KP](https://github.com/netbymatt/ws4kp) and its upstream-recommended
+[ws4channels streaming bridge](https://github.com/rice9797/ws4channels).
+On the dizqueTV server set `DIZQUETV_WS4KP_ORIGIN` to the managed capture
+service (for example `http://weatherstar-capture:9798`), restart dizqueTV,
+then select **Generated TV → WeatherStar (WS4KP)**, enter a five-digit US ZIP
+and save. Use `DIZQUETV_WS4KP_ORIGIN_<channel number>` only if a particular
+channel needs a different capture host. The address never goes into saved
+channel settings; the ZIP does. Existing **US weather** channels keep their
+city/ZIP lookup and multi-location rotation.
+
+The capture launcher, `tools/weatherstar-capture.cjs`, is mounted read-only
+and run with `node /capture.cjs` inside the ws4channels image in place of its
+default command. Set `WS4KP_HOST` and optionally `WS4KP_PORT` (default 8080)
+to the WS4KP container. Use a private Docker network shared with dizqueTV,
+pin both upstream images, use an init process and resource limits, and do
+not publish the capture port, mount Plex data, or mount the Docker socket.
+The launcher exposes `/health` and `/zip/02108/stream/stream.m3u8` (replace
+`02108` with a ZIP). It starts at most two ZIP workers, reuses a worker
+while viewers watch, and stops idle workers. First tune can take up to about
+a minute. The generated track is silence; no upstream music is rebroadcast.
+Use only a trusted capture service: FFmpeg reads its HLS listings directly.
+
 Tune generated channels directly through the normal video feed or Browser TV.
-They require FFmpeg with `libx264` and `drawtext`. Audio-only, segmented M3U8
+Locally rendered channels require FFmpeg with `libx264` and `drawtext`.
+Audio-only, segmented M3U8
 and programming redirects into a generated channel are not supported. Two
 generated channels can run at once, with up to 12 viewers sharing each
 renderer. Weather shows freshness and provider failures; unavailable audio

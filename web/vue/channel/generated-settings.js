@@ -5,11 +5,13 @@ module.exports = {
     emits: ['saved'],
     setup(props, { emit }) {
         const draft = reactive({ ready: Boolean(props.create), saving: false, type: props.create ? 'guide' : '', visual: 'waveform', profile: '', playlist: '',
-            profiles: [], playlists: [], locations: [], provider: '', error: '', status: '' })
+            profiles: [], playlists: [], loadingPlaylists: false, locations: [], weatherstarZip: '',
+            playbackOrder: 'linear', provider: '', error: '', status: '' })
         let next = 0, request = 0
         const prefix = `generated-channel-${useId()}`
         const locationRow = fields => ({ id: next++, name: '', latitude: '', longitude: '', ...fields })
         const searchId = `${prefix}-location-search`
+        const weatherstarHelp = `${prefix}-weatherstar-help`
         const searchInput = ref(null)
         const lookup = reactive({ query: '', pending: false, results: [], status: '' })
         let lookupAttempt = 0
@@ -55,6 +57,7 @@ module.exports = {
             draft.playlist = ''
             draft.playlists = []
             draft.provider = ''
+            draft.loadingPlaylists = Boolean(profile)
             if (!profile) return
             try {
                 const items = await props.dizquetv.generatedMusic(profile)
@@ -65,6 +68,8 @@ module.exports = {
                 else if (selected && !draft.playlist) draft.provider = 'The saved playlist is no longer available. Choose a replacement.'
             } catch {
                 if (attempt === request) draft.provider = 'Audio playlists are unavailable for this linked profile.'
+            } finally {
+                if (attempt === request) draft.loadingPlaylists = false
             }
         }
         onMounted(async () => {
@@ -79,7 +84,9 @@ module.exports = {
                 if (saved) {
                     draft.type = saved.type
                     draft.visual = saved.visual || 'waveform'
+                    draft.playbackOrder = saved.playbackOrder || 'linear'
                     draft.locations = (saved.locations || []).map(locationRow)
+                    draft.weatherstarZip = saved.zip || ''
                     draft.profile = saved.music?.id || ''
                     draft.playlist = saved.music?.playlist || ''
                 }
@@ -87,7 +94,7 @@ module.exports = {
                 try {
                     draft.profiles = await props.dizquetv.generatedMusic()
                     if (draft.profile) await playlists(draft.profile, draft.playlist)
-                    else if (!draft.profiles.length) draft.provider = 'Link a Plex profile to use a music playlist.'
+                    else if (!draft.profiles.length) draft.provider = 'Link a Plex profile in Settings > Plex to use a music playlist.'
                 } catch { draft.provider = 'Linked Plex profiles are unavailable.' }
             } catch (error) {
                 draft.error = error.message || 'Could not load generated channel settings.'
@@ -97,7 +104,8 @@ module.exports = {
             event.preventDefault()
             if (!draft.ready || draft.saving) return
             draft.error = draft.status = ''
-            if ((draft.type === 'music' || draft.type && draft.profile) && !draft.playlist) {
+            const usePlex = draft.type && draft.type !== 'weatherstar'
+            if (usePlex && (draft.type === 'music' || draft.profile) && !draft.playlist) {
                 draft.error = 'Choose a playlist from a linked Plex profile.'
                 return
             }
@@ -106,10 +114,11 @@ module.exports = {
                 return
             }
             const definition = draft.type ? { type: draft.type,
-                ...(draft.type === 'music' ? { visual: draft.visual } : {}),
+                ...(draft.type === 'music' ? { visual: draft.visual, playbackOrder: draft.playbackOrder } : {}),
                 ...(draft.type === 'weather' ? { locations: draft.locations.map(({ name, latitude, longitude }) =>
                     ({ name, latitude: Number(latitude), longitude: Number(longitude) })) } : {}),
-                ...(draft.profile ? { music: { id: draft.profile, playlist: draft.playlist } } : {}),
+                ...(draft.type === 'weatherstar' ? { zip: draft.weatherstarZip } : {}),
+                ...(usePlex && draft.profile ? { music: { id: draft.profile, playlist: draft.playlist } } : {}),
             } : null
             const expected = { ...props.identity }
             draft.saving = true
@@ -147,10 +156,17 @@ module.exports = {
                         resetLookup()
                     }, {}, [
                         props.create ? null : option('', 'Saved programming'), option('guide', 'Scrolling guide'),
-                        option('weather', 'US weather'), option('music', 'Plex music'),
+                        option('weather', 'US weather'), option('weatherstar', 'WeatherStar (WS4KP)'), option('music', 'Plex music'),
                         option('sports', 'Sports (unavailable)', { disabled: true }),
                     ]),
                     h('p', 'Sports is unavailable because no supported, authorized sports feed is configured.'),
+                    draft.type === 'weatherstar' ? [
+                        field('input', 'weatherstar-zip', 'WeatherStar US ZIP code', draft.weatherstarZip,
+                            value => { draft.weatherstarZip = value }, { type: 'text', inputmode: 'numeric',
+                                autocomplete: 'postal-code', pattern: '[0-9]{5}', maxlength: 5, required: true,
+                                'aria-describedby': weatherstarHelp }),
+                        h('p', { id: weatherstarHelp }, 'Enter five digits. The first tune may take up to about a minute while WS4KP loads the local forecast.'),
+                    ] : null,
                     draft.type === 'weather' ? [
                         h('search', { 'aria-label': 'Forecast location lookup', class: 'mb-3' }, [
                             field('input', 'city-or-zip', 'US city or ZIP code', lookup.query, value => {
@@ -191,20 +207,36 @@ module.exports = {
                         h('button', { type: 'button', class: 'btn btn-outline-secondary mb-3', disabled: draft.locations.length >= 8,
                             onClick: () => draft.locations.push(locationRow()) }, 'Enter coordinates manually'),
                     ] : null,
-                    draft.type ? [
+                    draft.type && draft.type !== 'weatherstar' ? [
                         field('select', 'profile', draft.type === 'music' ? 'Linked Plex profile' : 'Background music profile (optional)',
                             draft.profile, playlists, { required: draft.type === 'music' }, [
                                 option('', draft.type === 'music' ? 'Choose a profile' : 'No background music'),
                                 ...draft.profiles.map(item => option(item.id, item.name)),
                             ]),
-                        draft.profile ? field('select', 'playlist', 'Audio playlist', draft.playlist,
-                            value => { draft.playlist = value }, { required: true }, [
-                                option('', 'Choose a playlist'), ...draft.playlists.map(item => option(item.id, item.name)),
+                        draft.type === 'music' || draft.profile ? field('select', 'playlist', 'Audio playlist', draft.playlist,
+                            value => { draft.playlist = value }, { required: true, disabled: !draft.profile || draft.loadingPlaylists }, [
+                                option('', !draft.profile ? 'Choose a Plex profile first' : draft.loadingPlaylists
+                                    ? 'Loading playlists' : 'Choose a playlist'),
+                                ...draft.playlists.map(item => option(item.id, item.name)),
                             ]) : null,
                         h('p', { 'aria-live': 'polite' }, draft.provider),
                     ] : null,
-                    draft.type === 'music' ? field('select', 'display', 'Music display', draft.visual, value => { draft.visual = value },
-                        {}, [option('artwork', 'Album artwork'), option('waveform', 'Waveform'), option('black', 'Black screen')]) : null,
+                    draft.type === 'music' ? [
+                        h('fieldset', { class: 'mb-3' }, [
+                            h('legend', { class: 'h6' }, 'Playback order'),
+                            ...[['linear', 'Playlist order'], ['shuffle', 'Shuffle each loop']].map(([value, label]) => {
+                                const id = `${prefix}-order-${value}`
+                                return h('div', { class: 'd-flex align-items-center mb-1', key: value }, [
+                                    h('input', { id, name: `${prefix}-playback-order`, type: 'radio', value,
+                                        class: 'mr-2', checked: draft.playbackOrder === value,
+                                        onChange: () => { draft.playbackOrder = value; draft.error = '' } }),
+                                    h('label', { for: id, class: 'mb-0 py-2' }, label),
+                                ])
+                            }),
+                        ]),
+                        field('select', 'display', 'Music display', draft.visual, value => { draft.visual = value },
+                            {}, [option('artwork', 'Album artwork'), option('waveform', 'Waveform'), option('black', 'Black screen')]),
+                    ] : null,
                     h('button', { type: 'submit', class: 'btn btn-primary' }, draft.saving ? 'Saving channel source'
                         : props.create ? 'Add generated channel' : 'Save channel source'),
                 ]),
