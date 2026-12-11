@@ -101,8 +101,15 @@ async function run() {
         const ffmpeg = { enableFFMPEGTranscoding: true }
         const plex = { forceDirectPlay: false }
         const { HardBreakSchedule } = require('../src/services/hard-break-schedule')
+        const { weatherLocations } = require('../src/services/weather-forecast')
+        const lookupWeather = weatherLocations({ get: async (_url, { params }) => {
+            if (params.name === 'Offline') throw new Error('Private upstream error')
+            return { data: { results: [{ name: 'Boston', admin1: 'Massachusetts', country_code: 'US',
+                latitude: 42, longitude: -71 }] } }
+        } })
         app.use(router({ 'ffmpeg-settings': { find: () => [ffmpeg] }, 'plex-settings': { find: () => [plex] } },
-            service, {}, {}, {}, {}, {}, {}, {}, { hardBreakSchedule: new HardBreakSchedule(service), generatedChannels: {} }))
+            service, {}, {}, {}, {}, {}, {}, {}, { hardBreakSchedule: new HardBreakSchedule(service),
+                generatedChannels: {}, weatherLocations: lookupWeather }))
         server = await new Promise(resolve => {
             const listener = app.listen(0, '127.0.0.1', () => resolve(listener))
         })
@@ -120,6 +127,15 @@ async function run() {
             programs: [{ title: 'Program', duration: 1000 }], fallback: [], onDemand: { isOnDemand: false } }
         assert.equal((await request('/api/channel-editor', 'PUT', { channel, expected: empty })).status, 200)
         const saved = (await request('/api/channel-editor/7')).value
+        const lookup = query => request('/api/generated-channels/weather/locations', 'POST', { query })
+        assert.deepEqual(await lookup('02108'), { status: 200, cache: 'no-store',
+            value: [{ name: 'Boston, Massachusetts', latitude: 42, longitude: -71 }] })
+        assert.equal((await lookup('a')).status, 400)
+        const offline = await lookup('Offline')
+        assert.equal(offline.status, 502)
+        assert.match(offline.value.error, /enter coordinates manually/)
+        assert(!JSON.stringify(offline).includes('Private upstream error'))
+        assert.deepEqual((await request('/api/channel-editor/7')).value, saved)
         const createGenerated = (channel, expected, generatedDefinition, other = {}) =>
             request('/api/channel-editor', 'PUT', { channel, expected, generatedDefinition, ...other })
         const guideInput = { ...channel, number: 31, name: 'Synthetic Guide', programs: [] }

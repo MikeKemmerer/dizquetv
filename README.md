@@ -575,6 +575,13 @@ Music channels can show album artwork, a waveform or a black screen. Switching
 back to saved programming restores the existing lineup. Use **Save channel source**
 to apply the choice without changing the saved lineup.
 
+For **US weather**, search by city (optionally with its state) or five-digit
+ZIP code, then add a match to the forecast rotation. You can also enter
+coordinates manually. The lookup sends the search text to
+[Open-Meteo](https://open-meteo.com/en/docs/geocoding-api) using
+[GeoNames](https://www.geonames.org/) data and is intended for non-commercial
+use. Forecasts still come from Weather.gov.
+
 Tune generated channels directly through the normal video feed or Browser TV.
 They require FFmpeg with `libx264` and `drawtext`. Audio-only, segmented M3U8
 and programming redirects into a generated channel are not supported. Two

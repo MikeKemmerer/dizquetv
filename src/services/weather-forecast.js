@@ -1,6 +1,7 @@
 const axios = require('axios');
 
 const ORIGIN = 'https://api.weather.gov';
+const LOCATION_SEARCH = 'https://geocoding-api.open-meteo.com/v1/search';
 const FRESH_MS = 15 * 60000;
 const ISSUE_FRESH_MS = 3 * 60 * 60000;
 const STALE_MS = 6 * 60 * 60000;
@@ -113,4 +114,41 @@ function weatherForecast({ get = fetchWeather, now = Date.now } = {}) {
     };
 }
 
-module.exports = { weatherForecast };
+function weatherLocations({ get = axios.get } = {}) {
+    let active = 0;
+    return async value => {
+        const query = typeof value === 'string' && value.length <= 80 ? value.trim() : '';
+        if (!/^\d{5}$/.test(query) && (query.length < 2 ||
+            !/^[\p{L}\p{M} ,.'\u2019-]+$/u.test(query) || !/\p{L}/u.test(query))) {
+            throw Object.assign(new RangeError('Enter a US city name or five-digit ZIP code.'), { code: 'WEATHER_LOOKUP_INPUT' });
+        }
+        if (active >= 2) throw Object.assign(new Error('Location search is busy.'), { code: 'WEATHER_LOOKUP_BUSY' });
+        active++;
+        try {
+            const { data } = await get(LOCATION_SEARCH, {
+                params: { name: query, countryCode: 'US', count: 8, language: 'en', format: 'json' },
+                signal: AbortSignal.timeout(6000), timeout: 5000, responseType: 'json',
+                maxContentLength: 64 * 1024, maxRedirects: 0, proxy: false,
+            });
+            if (!data || typeof data !== 'object' || data.error ||
+                !(Array.isArray(data.results) || (data.results === undefined && Number.isFinite(data.generationtime_ms)))) {
+                throw new Error('Invalid location search response.');
+            }
+            const seen = new Set();
+            return (data.results || []).slice(0, 8).flatMap(place => {
+                const { latitude, longitude } = place || {};
+                const city = text(place?.name, 64);
+                const state = text(place?.admin1, 36);
+                if (place?.country_code !== 'US' || !city || !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+                    Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return [];
+                const name = state && city !== state ? `${city.slice(0, 62 - state.length)}, ${state}` : city;
+                const key = `${name}:${latitude}:${longitude}`;
+                if (seen.has(key)) return [];
+                seen.add(key);
+                return [{ name, latitude, longitude }];
+            });
+        } finally { active--; }
+    };
+}
+
+module.exports = { weatherForecast, weatherLocations };
