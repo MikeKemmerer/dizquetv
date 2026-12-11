@@ -41,6 +41,7 @@ module.exports = {
         const errors = ref([])
         const error = ref('')
         const pending = ref(0)
+        const suggestion = ref('')
         const insertPoint = ref('end')
         const selectionList = ref(null)
         const dropIndex = ref(null)
@@ -132,6 +133,7 @@ module.exports = {
             selection.value = []
             follows.value = []
             error.value = ''
+            suggestion.value = ''
         }
 
         watch([() => selection.value.length, selectionList], scrollIfGlued, { flush: 'post' })
@@ -244,6 +246,46 @@ module.exports = {
             schedule((version) => addTree(item, server, version, isLibrary))
         }
 
+        function suggestLineup(category) {
+            const origin = currentOrigin.value
+            const versionAtStart = sourceVersion
+            schedule(async session => {
+                const limit = Math.min(12, props.limit - selection.value.length)
+                if (limit <= 0) return
+                const usable = () => !disposed && session === sessionVersion && versionAtStart === sourceVersion
+                const toBrowse = [category], candidates = [], keys = new Set()
+                let lookups = 0
+                for (let cursor = 0; cursor < toBrowse.length && usable() && candidates.length < limit; cursor++) {
+                    const item = toBrowse[cursor]
+                    if (['movie', 'episode'].includes(item.type)) {
+                        if (!keys.has(item.ratingKey) && Number.isFinite(item.duration) && item.duration > 0) {
+                            keys.add(item.ratingKey)
+                            candidates.push(item)
+                        }
+                    } else if (['genre', 'show', 'season'].includes(item.type) && lookups < 12) {
+                        lookups++
+                        const warnings = []
+                        const nested = await props.plex.getNested(origin.server, item, false, warnings, 12)
+                        if (item.type === 'season') {
+                            const episode = nested.find(child => child.type === 'episode' && Number.isFinite(child.duration))
+                            if (episode && !keys.has(episode.ratingKey)) {
+                                candidates.push(episode)
+                                keys.add(episode.ratingKey)
+                            }
+                        } else if (item.type === 'show') {
+                            const season = nested.find(child => child.type === 'season')
+                            if (season) toBrowse.splice(cursor + 1, 0, season)
+                        } else toBrowse.push(...nested.slice(0, 12))
+                    }
+                }
+                if (!usable()) return
+                candidates.forEach(item => addItem(item, origin.server, session))
+                suggestion.value = candidates.length
+                    ? `Suggested ${candidates.length} clips from ${category.title.replace(/^Genre:\s*/, '')}. Review Selected Items before choosing Done.`
+                    : 'No playable clips found in this category sample.'
+            })
+        }
+
         function addCustomShow(show) {
             schedule(async (version) => {
                 const full = await props.dizquetv.getShow(show.id)
@@ -340,6 +382,11 @@ module.exports = {
                         'aria-label': `Follow ${item.title}`, 'aria-disabled': followed ? 'true' : undefined,
                         onClick: () => { if (!followed) follows.value.push(config) },
                     }, followed ? 'Follow selected' : 'Follow source') : null,
+                    props.allowFollow && item.type === 'genre' ? h('button', {
+                        type: 'button', class: 'btn btn-sm btn-outline-secondary library-follow',
+                        'aria-label': `Suggest lineup for ${item.title.replace(/^Genre:\s*/, '')}`,
+                        disabled: pending.value > 0, onClick: () => { suggestion.value = ''; suggestLineup(item) },
+                    }, 'Suggest lineup') : null,
                 ]),
                 item.collapse && item.nested ? h('ul', { class: 'list-group' }, item.nested.map((child) => row(child, depth + 1, false))) : null
             ])
@@ -390,6 +437,7 @@ module.exports = {
                             h('hr'),
                             pending.value ? h('div', { class: 'loader', 'aria-label': 'Loading selection' }) : null,
                             h('h6', { style: { display: 'inline-block' } }, 'Selected Items'),
+                            suggestion.value ? h('p', { class: 'small', role: 'status' }, suggestion.value) : null,
                             selection.value.length > 10 ? h('div', { class: 'text-info small' }, `${selection.value.length} elements added in total. Only the last 10 elements are displayed:`) : null,
                             ...errors.value.map((message, index) => h('div', { class: 'text-danger small', key: index }, message)),
                             h('ul', {

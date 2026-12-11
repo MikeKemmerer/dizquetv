@@ -6,6 +6,7 @@ const constants = require('./constants');
 const JSONStream = require('JSONStream');
 const FFMPEGInfo = require('./ffmpeg-info');
 const PlexServerDB = require('./dao/plex-server-db');
+const FillerDB = require('./dao/filler-db');
 const Plex = require("./plex.js");
 
 const timeSlotsService = require('./services/time-slots-service');
@@ -16,6 +17,7 @@ const parseImageUpload = require('./services/parse-image-upload');
 const rateLimit = require('express-rate-limit');
 const { UpdateChecker } = require('./services/update-checker');
 const { sourceRouter, editorConfiguration } = require('./services/source-api');
+const createMediaDiagnostics = require('./services/media-diagnostics');
 
 function safeString(object) {
   let o = object;
@@ -28,17 +30,41 @@ function safeString(object) {
   return String(o);
 }
 
+const { configureGenerated } = require('./services/generated-channel');
+
 module.exports = { router: api }
 function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideService, _m3uService, eventService, ffmpegSettingsService, sourceServices = {} ) {
     let m3uService = _m3uService;
     const router = express.Router()
     const updateChecker = new UpdateChecker();
     const plexServerDB = sourceServices.plexServerDB || new PlexServerDB(channelService, fillerDB, customShowDB, db);
+    const diagnoseMedia = createMediaDiagnostics({
+        channelService, resolveConnection: id => plexServerDB.getSourceConnection(id),
+        findByName: name => {
+            if (typeof name !== 'string' || name.length > 256) return null;
+            const matches = db['plex-servers'].find({ name });
+            return matches.length === 1 ? matches[0] : null;
+        },
+    });
     router.use('/api/channel-sources', sourceRouter({ channelService, ...sourceServices }));
     const uploadRateLimit = rateLimit({
         windowMs: 60 * 1000,
         max: 30,
         message: 'Too many image uploads; please try again later.'
+    });
+    const diagnosticLimit = rateLimit({ windowMs: 60000, max: 12, message: { error: 'MEDIA_CHECK_LIMIT' } });
+    router.post('/api/channel-editor/:number/media-check', diagnosticLimit, async (req, res) => {
+        const number = Number(req.params.number), offset = req.body?.offset ?? 0;
+        res.set('Cache-Control', 'no-store');
+        if (!/^[1-9]\d{0,8}$/.test(req.params.number) || !Number.isSafeInteger(offset) || offset < 0 || offset > 200000) {
+            return res.status(400).json({ error: 'MEDIA_CHECK_INVALID' });
+        }
+        try {
+            const result = await diagnoseMedia(number, offset);
+            res.status(result.status).json(result.body);
+        } catch {
+            res.status(503).json({ error: 'MEDIA_CHECK_UNAVAILABLE' });
+        }
     });
 
     router.get('/api/version', async (req, res) => {
@@ -260,6 +286,10 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
       }
     })
     function recoveryError(res, error) {
+      if (error.code === 'GENERATION_DISABLE_BREAKS_FIRST') {
+        return res.status(400).json({ error: 'Turn off scheduled breaks before changing followed-source automation.' });
+      }
+      if (error.code === 'CHANNEL_GENERATED_ON_DEMAND') return res.status(400).json({ error: error.message });
       if (/^(SOURCE|GENERATION|RECIPE)_/.test(error.code || '')) {
         const status = ['SOURCE_API_DISABLED', 'SOURCE_RUNTIME_STOPPING'].includes(error.code) ? 503 :
           error.code === 'SOURCE_NOT_FOUND' ? 404 :
@@ -291,6 +321,53 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
     });
     const sourceEditorLimit = rateLimit({ windowMs: 60000, max: 30, standardHeaders: true, legacyHeaders: false,
       message: { error: 'SOURCE_RATE_LIMITED' } });
+    router.get('/api/generated-channels/music', sourceEditorLimit, async (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      const music = sourceServices.generatedChannels?.music;
+      if (!music) return res.sendStatus(503);
+      try {
+        return res.json(req.query.profile === undefined ? music.connections() : await music.playlists(req.query.profile));
+      } catch {
+        return res.status(502).json({ error: 'Audio playlists are unavailable for this linked Plex profile.' });
+      }
+    });
+    router.put('/api/channel-editor/:number/generated', sourceEditorLimit, async (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      const { expected, definition } = req.body || {};
+      if (!sourceServices.generatedChannels) return res.sendStatus(503);
+      if (!expected || ![expected.id, expected.revision, expected.instance].every(value => typeof value === 'string') ||
+          definition === undefined) return res.sendStatus(400);
+      try {
+        if (definition && db['ffmpeg-settings'].find()[0].enableFFMPEGTranscoding !== true) {
+          throw new RangeError('Generated channels require FFmpeg transcoding.');
+        }
+        const state = await configureGenerated(definition, sourceServices.generatedChannels.music);
+        const saved = await channelService.setGeneratedChannel(req.params.number, expected, state);
+        return res.json({ revision: saved._revision, definition: saved._generatedChannel ?? null });
+      } catch (error) {
+        if (error instanceof RangeError) return res.status(400).json({ error: error.message });
+        if (error.code?.startsWith('FILLER_PLEX_')) return res.status(502).json({ error: 'The linked Plex playlist is unavailable.' });
+        return recoveryError(res, error);
+      }
+    });
+    router.put('/api/channel-editor/:number/hard-breaks', sourceEditorLimit, async (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      const { expected, rules } = req.body || {};
+      if (!sourceServices.hardBreakSchedule) return res.sendStatus(503);
+      if (!expected || ![expected.id, expected.revision, expected.instance].every(value => typeof value === 'string') ||
+          rules === undefined) return res.sendStatus(400);
+      try {
+        const ffmpeg = db['ffmpeg-settings'].find()[0];
+        const plex = db['plex-settings'].find()[0];
+        const channel = await sourceServices.hardBreakSchedule.configureSaved(req.params.number, expected, rules, {
+          ffmpegEnabled: ffmpeg.enableFFMPEGTranscoding, forceDirectPlay: plex?.forceDirectPlay,
+        });
+        return res.json({ revision: channel._revision, rules: channel._hardBreaks?.rules ?? null });
+      } catch (error) {
+        if (error instanceof RangeError) return res.status(400).json({ error: error.message });
+        return recoveryError(res, error);
+      }
+    });
     router.put('/api/channel-editor', (req, res, next) => req.body?.sourceEdits === undefined
       ? next() : sourceEditorLimit(req, res, next), async (req, res) => {
       try {
@@ -535,6 +612,7 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
         if (filler == null) {
             return res.status(404).send("Filler not found");
         }
+        res.set('X-Filler-Revision', FillerDB.revision(filler));
         res.send(filler);
       } catch(err) {
         console.error(err);
@@ -547,7 +625,9 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
         if (typeof(id) === 'undefined') {
           return res.status(400).send("Missing id");
         }
-        await fillerDB.saveFiller(id, req.body );
+        if (await fillerDB.saveFiller(id, req.body, req.get('X-Filler-Revision')) === false) {
+          return res.status(409).json({ error: 'FILLER_LIST_CHANGED' });
+        }
         return res.status(204).send({});
       } catch(err) {
         console.error(err);
@@ -963,6 +1043,10 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
             console.error(err);
             res.status(500).send("error");
         }
+    });
+
+    router.get('/api/guide/now-next', (req, res) => {
+        res.set('Cache-Control', 'no-store').json(guideService.getNowNext());
     });
 
     router.get('/api/guide/debug', async (req, res) => {

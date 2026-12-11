@@ -16,6 +16,10 @@ function equalItems(a, b) {
     if (a.type != b.type) {
         return false;
     }
+    if (a.exactBounds || b.exactBounds) {
+        return a.exactBounds === b.exactBounds && a.title === b.title &&
+            a.start === b.start && a.streamDuration === b.streamDuration;
+    }
     if (a.type !== "program") {
         console.log("no idea how to compare this: " + JSON.stringify(a).slice(0,100) );
         console.log(" with this: " + JSON.stringify(b).slice(0,100) );

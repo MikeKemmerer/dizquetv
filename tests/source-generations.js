@@ -351,22 +351,68 @@ async function run(folder) {
     const staged47 = await generations.prepare(47, NOW);
     const active47 = await programming.prepareChannel(staged47.start, (await snapshot(47)).channel);
     const repeatedEntry = active47._sourceAutomation.active.entries.findIndex(entry => entry.phase === 'repeat' && entry.itemId === 'item-1');
-    await generations.complete(47, active47.programs[repeatedEntry]._sourceRef, { successful: true, reachedEnd: true });
+    const interrupted = active47.programs[repeatedEntry];
+    const cut = Math.floor(interrupted.duration / 2);
+    const beforeBreak = helper.createHardBreakProgramItem(interrupted, 0, cut);
+    const afterBreak = helper.createHardBreakProgramItem(interrupted, cut, interrupted.duration - cut);
+    await programming.finishPlayback(47, beforeBreak, { successful: true });
+    await programming.finishPlayback(47, afterBreak, { successful: false });
+    assert.deepEqual((await snapshot(47)).channel._sourceAutomation.active.completed, [],
+        'An interrupted or failed segment consumed media before reaching the real end');
+    await programming.finishPlayback(47, afterBreak, { successful: true });
     const repeatAired = (await snapshot(47)).channel._sourceAutomation;
+    assert.deepEqual(repeatAired.active.completed, [repeatedEntry]);
+    await programming.finishPlayback(47, afterBreak, { successful: true });
+    assert.deepEqual((await snapshot(47)).channel._sourceAutomation, repeatAired,
+        'A duplicate completion consumed the resumed segment a second time');
     assert.deepEqual(repeatAired.airedState.sources[SOURCE.id].seen, ['item-1'],
         'A successful later repeat must consume an earlier failed new reservation for the same item');
     const afterRepeat = await generations.prepare(47, staged47.start + MINUTE);
     assert.equal(afterRepeat.candidate.entries.find(entry => entry.phase === 'new').itemId, 'item-2');
+
+    await setup(48);
+    const staged48 = await generations.prepare(48, NOW);
+    const active48 = await programming.prepareChannel(staged48.start, (await snapshot(48)).channel);
+    const { HardBreakSchedule } = require('../src/services/hard-break-schedule');
+    const breaks = new HardBreakSchedule(channels, { getProgramLastPlayTime: () => 0 });
+    const first = active48.programs[0];
+    await breaks.configure(48, await snapshot(48), { wallClock: [], elapsedContent: { interval: 1000, duration: 3000 } },
+        { at: staged48.start, index: 0, offset: first.duration - 1500, running: true, ffmpegEnabled: true });
+    const inBreak = staged48.start + 2000;
+    await breaks.checkpoint(48, await snapshot(48), inBreak, { running: true });
+    const held = await generations.tick(48, active48._sourceAutomation.active.end + 1);
+    assert.equal(held._sourceAutomation.active.id, staged48.id);
+    assert.equal(held._sourceAutomation.active.clockIndex, 0, 'Wall time consumed an interrupted generation entry');
+    assert.equal(held._hardBreaks.clock.cursor.breakRemaining, 2000);
+    const afterDowntime = active48._sourceAutomation.active.end + MINUTE;
+    await breaks.recoverScheduled(48, await snapshot(48), afterDowntime);
+    const exhausted = await snapshot(48);
+    assert.equal(exhausted.channel._sourceAutomation.active.clockIndex, active48.programs.length);
+    const next = await generations.tick(48, afterDowntime);
+    assert.notEqual(next._sourceAutomation.active.id, staged48.id);
+    assert.equal(next._hardBreaks.generation, next._sourceAutomation.active.id);
+    assert.deepEqual(next._hardBreaks.clock.cursor,
+        { index: 0, offset: 0, content: exhausted.channel._hardBreaks.clock.cursor.content, breakRemaining: 0 });
+    assert.deepEqual((await snapshot(48)).channel._hardBreaks, next._hardBreaks, 'The replacement cursor was not durable');
 }
 
 async function streamRouteTests(channels, programming, clock, snapshot) {
     const players = [], module = { exports: {} };
+    const { HardBreakSchedule } = require('../src/services/hard-break-schedule');
+    const TVGuideService = require('../src/services/tv-guide-service');
+    const ActiveChannelService = require('../src/services/active-channel-service');
+    const hardBreakSchedule = new HardBreakSchedule(channels, { getProgramLastPlayTime: () => 0 });
+    const ffmpegSettings = { ffmpegPath: process.execPath, enableFFMPEGTranscoding: true,
+        normalizeAudio: true, normalizeResolution: true, normalizeVideoCodec: true, normalizeAudioCodec: true };
+    const plexSettings = { forceDirectPlay: false };
+    const active = Object.assign(Object.create(ActiveChannelService.prototype), { cache: {}, timeNoDelta: 0 });
+    const trackOnDemand = name => (...args) => { if (args.at(-1) === 62) return active[name](...args); };
     class FrozenDate extends Date {
         constructor(...args) { super(...(args.length ? args : [clock])); }
         static now() { return clock; }
     }
     vm.runInNewContext(await fs.readFile(path.join(__dirname, '../src/video.js'), 'utf8'), {
-        module, Date: FrozenDate, console: { log() {}, error() {} }, setTimeout,
+        module, Date: FrozenDate, console: { log() {}, error() {} }, setTimeout, process: { env: { PORT: '8002' } },
         require(name) {
             if (name === './program-player') return class {
                 constructor(context) { this.context = context; this.stream = new EventEmitter(); players.push(this); }
@@ -379,14 +425,23 @@ async function streamRouteTests(channels, programming, clock, snapshot) {
             return require(name);
         },
     });
+    const playTimes = new Map();
+    const playTimeDB = {
+        update(number, key, time) { playTimes.set(`${number}:${key}`, time); },
+        getProgramLastPlayTime(number, key) { return playTimes.get(`${number}:${key}`) ?? 0; },
+    };
     const router = module.exports.router(channels, { getFillersFromChannel: async () => [] },
-        { 'ffmpeg-settings': { find: () => [{ ffmpegPath: process.execPath }] } }, programming, {
-            peekChannel() {}, registerChannelActive() {}, registerChannelStopped() {},
-        }, { update() {} });
+        { 'ffmpeg-settings': { find: () => [ffmpegSettings] }, 'plex-settings': { find: () => [plexSettings] } }, programming, {
+            peekChannel: trackOnDemand('peekChannel'),
+            registerChannelActive: trackOnDemand('registerChannelActive'),
+            registerChannelStopped: trackOnDemand('registerChannelStopped'),
+        }, playTimeDB, hardBreakSchedule);
     const route = router.stack.find(layer => layer.route && layer.route.path === '/stream').route.stack[0].handle;
     const open = async (number, extra = {}) => {
         const response = new EventEmitter();
         response.writeHead = () => {};
+        response.status = status => { response.statusCode = status; return response; };
+        response.send = () => response.end();
         response.end = () => { response.emit('finished'); };
         response.finished = new Promise(resolve => response.once('finished', resolve));
         await route({ query: { channel: String(number), session: '1', ...extra } }, response);
@@ -432,7 +487,215 @@ async function streamRouteTests(channels, programming, clock, snapshot) {
     assert.equal((await channels.getFillerDecision(60)).decision, decision, 'A cached lineup recorded a second decision');
     cachedFlex.player.stream.emit('end', { successful: false });
     await cachedFlex.response.finished;
+
+    await channels.saveChannel(61, {
+        number: 61, name: 'Scheduled Break fixture', startTime: new Date(clock - 9000).toISOString(),
+        programs: [{ title: 'Main event', showTitle: 'Main event', duration: 180000 }],
+        fallback: [], guideMinimumDurationSeconds: 120,
+    });
+    const baseTime = clock;
+    await hardBreakSchedule.configure(61, await snapshot(61),
+        { wallClock: [], elapsedContent: { interval: 5000, duration: 2500 } },
+        { at: clock, index: 0, offset: 9000, running: true, ffmpegEnabled: true });
+    const playlist = router.stack.find(layer => layer.route?.path === '/playlist').route.stack[0].handle;
+    const checkPlaylist = async (number, expectsInterludes) => {
+        let body;
+        await playlist({ query: { channel: String(number) } }, { type() {}, send(value) { body = value; } });
+        assert.match(body, /first=1/);
+        assert.equal(body.includes('first=0'), expectsInterludes);
+        assert.equal(body.includes('between=1'), expectsInterludes);
+    };
+    await checkPlaylist(60, true);
+    await checkPlaylist(61, false);
+    const guide = new TVGuideService(null, null, null, null, null, { hardBreaks: true });
+    guide.currentUpdate = clock;
+    guide.currentLimit = clock + 11000;
+    guide.currentChannels = [(await snapshot(61)).channel];
+    const schedule = (await guide.buildItManaged())[61].programs.map(entry =>
+        [entry.title, Date.parse(entry.start) - baseTime, Date.parse(entry.stop) - baseTime]);
+    assert.deepEqual(schedule, [['Main event', 0, 5000], ['Scheduled Break', 5000, 7500], ['Main event', 7500, 11000]]);
+    for (const [at, type, offset, duration] of [
+        [0, 'program', 9000, 5000],
+        [4999, 'program', 13999, 1],
+        [5000, 'offline', 0, 2500],
+        [6000, 'offline', 1000, 1500],
+        [7500, 'program', 14000, 5000],
+    ]) {
+        clock = baseTime + at;
+        const reader = await open(61);
+        const item = reader.player.context.lineupItem;
+        assert.deepEqual([item.type, item.start, item.streamDuration, item.exactBounds], [type, offset, duration, true]);
+        reader.player.stream.emit('end', { successful: true });
+        await reader.response.finished;
+    }
+    const latest = (await snapshot(61)).channel._hardBreaks;
+    plexSettings.forceDirectPlay = true;
+    clock++;
+    const incompatible = await open(61);
+    assert.equal(incompatible.response.statusCode, 503);
+    assert.deepEqual((await snapshot(61)).channel._hardBreaks, latest);
+    plexSettings.forceDirectPlay = false;
+
+    const previousOnDemandService = channels.onDemandService;
+    const onDemand = new OnDemandService(channels, hardBreakSchedule);
+    onDemand.setActiveChannelService(active);
+    active.onDemandService = onDemand;
+    try {
+        await channels.saveChannel(62, {
+            number: 62, name: 'On-demand break fixture', startTime: new Date(clock).toISOString(),
+            onDemand: { isOnDemand: true }, programs: [{ title: 'Program', duration: 180000 }], fallback: [],
+        });
+        const anchor = clock;
+        await hardBreakSchedule.configure(62, await snapshot(62),
+            { wallClock: [], elapsedContent: { interval: 5000, duration: 2500 } },
+            { at: clock, index: 0, offset: 9000, running: false, ffmpegEnabled: true });
+        await channels.saveChannel(68, {
+            number: 68, name: 'On-demand redirect fixture', startTime: new Date(clock).toISOString(),
+            programs: [{ isOffline: true, type: 'redirect', channel: 62, duration: 180000 }], fallback: [],
+        });
+        await checkPlaylist(68, false);
+        const one = await open(68, { session: '62' });
+        clock += 5000;
+        const two = await open(62, { session: '63' });
+        assert.equal(two.player.context.lineupItem.title, 'Scheduled Break');
+        assert.equal(active.cache[62].active, 2);
+        const idleCheck = () => active.checkChannel(Date.now() + 120000, 62, active.cache[62]);
+        one.response.emit('close');
+        await one.response.finished;
+        assert.equal(active.cache[62].active, 1);
+        await idleCheck();
+        assert.equal((await snapshot(62)).channel._hardBreaks.clock.running, true);
+        clock += 700;
+        two.response.emit('close');
+        await two.response.finished;
+        assert.equal(active.cache[62].active, 0);
+        await idleCheck();
+        const frozen = (await snapshot(62)).channel;
+        assert.equal(frozen._hardBreaks.clock.at, anchor + 5700);
+        assert.deepEqual([frozen._hardBreaks.clock.running, frozen._hardBreaks.clock.cursor.breakRemaining,
+            frozen._hardBreaks.clock.cursor.offset], [false, 1800, 14000]);
+        guide.currentUpdate = clock;
+        guide.currentLimit = clock + 11000;
+        guide.currentChannels = [frozen];
+        assert.equal((await guide.buildItManaged())[62].programs[0].title, frozen.name);
+        clock += 3600000;
+        const resumed = await open(62, { session: '64' });
+        assert.deepEqual([resumed.player.context.lineupItem.start, resumed.player.context.lineupItem.streamDuration],
+            [700, 1800]);
+        const checkpoint = (await snapshot(62)).channel._hardBreaks;
+        await onDemand.registerChannelStopped(62, anchor + 5700, true);
+        assert.deepEqual((await snapshot(62)).channel._hardBreaks, checkpoint,
+            'A late idle callback paused a reopened stream');
+        resumed.response.emit('close');
+        await resumed.response.finished;
+        active.cache[62] = { active: 0, lastUpdate: 0, stopTime: clock + 100000 };
+        await idleCheck();
+        assert.deepEqual((await snapshot(62)).channel._hardBreaks.clock,
+            { ...checkpoint.clock, running: false }, 'Startup idle recovery advanced an unobserved playhead');
+        clock += 1500;
+        const finalReader = await open(62, { session: '65' });
+        clock += 100;
+        finalReader.response.emit('close');
+        await finalReader.response.finished;
+        await active.shutdown();
+        const shutdownClock = (await snapshot(62)).channel._hardBreaks.clock;
+        assert.deepEqual([shutdownClock.at, shutdownClock.running, shutdownClock.cursor.breakRemaining],
+            [clock, false, 1700], 'Shutdown lost the exact stop time of the last viewer');
+    } finally {
+        channels.setOnDemandService(previousOnDemandService);
+    }
+
+    const fixedBreak = Math.ceil(clock / 60000) * 60000;
+    clock = fixedBreak - 4000;
+    const redirectBase = clock;
+    const redirectedProgram = name => ({ title: name, showTitle: name, duration: 180000, key: name });
+    const redirect = channel => ({ isOffline: true, type: 'redirect', channel, duration: 60000 });
+    for (const [number, program, start] of [
+        [63, redirect(65), clock], [64, redirectedProgram('Break target'), clock],
+        [65, redirectedProgram('Linear target'), clock - 12000], [66, redirect(64), clock],
+        [67, redirect('67'), clock], [69, redirect(9999), clock], [70, redirect(66), clock],
+    ]) {
+        await channels.saveChannel(number, {
+            number, name: `Redirect fixture ${number}`, startTime: new Date(start).toISOString(),
+            programs: [program], fallback: [], guideMinimumDurationSeconds: 30,
+        });
+    }
+    const localFixedTime = new Date(fixedBreak);
+    const wallClock = [{ minute: localFixedTime.getUTCHours() * 60 + localFixedTime.getUTCMinutes(), duration: 2000 }];
+    const setup = { at: clock, index: 0, offset: 0, running: true, ffmpegEnabled: true };
+    for (const number of [63, 67, 69]) {
+        await hardBreakSchedule.configure(number, await snapshot(number), { timeZone: 'UTC', wallClock }, setup);
+    }
+    await hardBreakSchedule.configure(64, await snapshot(64),
+        { wallClock: [], elapsedContent: { interval: 6000, duration: 2000 } }, setup);
+    await checkPlaylist(66, false);
+    await checkPlaylist(70, false);
+    guide.currentUpdate = clock;
+    guide.currentLimit = clock + 9500;
+    guide.currentChannels = await Promise.all([63, 64, 65, 66, 67].map(async number => (await snapshot(number)).channel));
+    const redirectGuide = await guide.buildItManaged();
+    const entries = number => redirectGuide[number].programs.map(item =>
+        [item.title, Date.parse(item.start) - redirectBase, Date.parse(item.stop) - redirectBase]);
+    assert.deepEqual(entries(63), [['Linear target', 0, 4000], ['Scheduled Break', 4000, 6000], ['Linear target', 6000, 9500]]);
+    assert.deepEqual(entries(66), [['Break target', 0, 6000], ['Scheduled Break', 6000, 8000], ['Break target', 8000, 9500]]);
+    const tune = async (number, session) => {
+        const reader = await open(number, { session: String(session) });
+        reader.player.stream.emit('end', { successful: true });
+        await reader.response.finished;
+        return reader.player.context.lineupItem;
+    };
+    clock = redirectBase + 1000;
+    const boundedRedirect = await tune(63, 73);
+    assert.deepEqual([boundedRedirect.title, boundedRedirect.start, boundedRedirect.streamDuration,
+        boundedRedirect.exactBounds], ['Linear target', 13000, 3000, true]);
+    assert.deepEqual(Array.from(boundedRedirect.redirectChannels, channel => channel.number), [63, 65]);
+    assert.equal(cache.getCurrentLineupItem(65, clock), null, 'A short redirect polluted the target channel lineup');
+    assert.equal((await tune(65, 74)).streamDuration, 180000);
+    const loop = await tune(67, 75);
+    assert.equal(loop.exactBounds, true);
+    assert.equal(loop.streamDuration, 3000);
+    const missing = await tune(69, 79);
+    assert.deepEqual([missing.exactBounds, missing.streamDuration], [true, 3000]);
+    clock = fixedBreak;
+    assert.equal((await tune(63, 76)).title, 'Scheduled Break');
+    clock = fixedBreak + 2000;
+    const linearProgram = redirectedProgram('Linear target');
+    const previousEnd = cache.getProgramLastPlayTime(playTimeDB, 65, linearProgram);
+    assert(previousEnd > clock + 60000, 'Direct playback did not seed a longer cooldown');
+    assert.equal((await tune(63, 77)).start, 18000, 'Resumed redirect did not rejoin the target live');
+    assert.equal(cache.getProgramLastPlayTime(playTimeDB, 65, linearProgram), previousEnd,
+        'A clipped redirect rewound the target cooldown');
+    const nestedBreak = await tune(66, 78);
+    assert.deepEqual([nestedBreak.title, nestedBreak.streamDuration, nestedBreak.exactBounds], ['Scheduled Break', 2000, true]);
+    cache.recordPlayback(playTimeDB, 70, clock, {
+        type: 'program', title: 'Stale redirect alias', start: 0, duration: 180000, streamDuration: 180000,
+        redirectChannels: [{ number: 70 }, { number: 66 }, { number: 64 }], upperBounds: [180000, 180000, 180000],
+    });
+    assert.equal(cache.getCurrentLineupItem(70, clock).title, 'Stale redirect alias');
+    assert.equal((await tune(70, 80)).title, 'Scheduled Break', 'A cached ordinary redirect bypassed a configured break');
+    clock = redirectBase + 59999;
+    const tail = await tune(66, 81);
+    assert.deepEqual([tail.streamDuration, tail.exactBounds], [1, true], 'Legacy smoothing erased the redirect boundary');
     assert.equal(channels.listenerCount('channel-update'), 1, 'Stream cleanup leaked playback-update listeners');
+
+    const offline = { exports: {} };
+    const durations = [];
+    vm.runInNewContext(await fs.readFile(path.join(__dirname, '../src/offline-player.js'), 'utf8'), {
+        module: offline,
+        require(name) {
+            if (name !== './ffmpeg') return require(name);
+            return class extends EventEmitter {
+                setAudioOnly() {}
+                async spawnOffline(duration) { durations.push(duration); return new PassThrough(); }
+                async spawnError(title, subtitle, duration) { durations.push(duration); return new PassThrough(); }
+            };
+        },
+    });
+    const lineupItem = { exactBounds: true, start: 1000, streamDuration: 1500 };
+    for (const error of [false, true]) {
+        await new offline.exports(error, { lineupItem, ffmpegSettings }).play(new PassThrough());
+    }
+    assert.deepEqual(durations, [1500, 1500], 'Exact fallback duration subtracted the seek twice');
 }
 
 async function hydrationTests() {

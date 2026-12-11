@@ -1,15 +1,18 @@
 const path = require('path');
 const uuidv4 = require('../services/uuid');
+const { createHash } = require('node:crypto');
 let fs = require('fs');
  
 class FillerDB {
+    static revision(filler) {
+        return createHash('sha256').update(JSON.stringify(filler)).digest('hex');
+    }
 
     constructor(folder,  channelService) {
         this.folder = folder;
         this.cache = {};
         this.channelService = channelService;
-
-
+        this.writes = Promise.resolve();
     }
 
     async $loadFiller(id) {
@@ -37,37 +40,67 @@ class FillerDB {
 
     async getFiller(id) {
         if (typeof(this.cache[id]) === 'undefined') {
-            this.cache[id] = await this.$loadFiller(id);
+            this.cache[id] = this.$loadFiller(id);
         }
         return this.cache[id];
     }
 
-    async saveFiller(id, json) {
+    mutate(operation) {
+        const result = this.writes.then(operation);
+        this.writes = result.catch(() => {});
+        return result;
+    }
+
+    saveFiller(id, json, revision) {
+        return this.mutate(async () => {
+            if (revision !== undefined) {
+                const current = await this.$loadFiller(id);
+                if (!current || FillerDB.revision(current) !== revision) {
+                    return false;
+                }
+            }
+            await this.writeFiller(id, json);
+            return true;
+        });
+    }
+
+    async writeFiller(id, json) {
         if (typeof(id) === 'undefined') {
             throw Error("Mising filler id");
         }
         let f = path.join(this.folder, `${id}.json` );
+        const temporary = `${f}.${uuidv4()}.next`;
         try {
-            await new Promise( (resolve, reject) => {
-                let data = undefined;
-                try {
-                    //id is determined by the file name, not the contents
-                    fixup(json);
-                    delete json.id;
-                    data = JSON.stringify(json);
-                } catch (err) {
-                    return reject(err);
-                }
-                fs.writeFile(f, data, (err) => {
-                    if (err) {
-                        return reject(err);
-                    }
-                    resolve();
-                });
-            });
+            const copy = { ...json };
+            fixup(copy);
+            delete copy.id;
+            await fs.promises.writeFile(temporary, JSON.stringify(copy), { flag: 'wx' });
+            await fs.promises.rename(temporary, f);
         } finally {
             delete this.cache[id];
+            await fs.promises.rm(temporary, { force: true });
         }
+    }
+
+    attachGeneratedClip(id, clip) {
+        return this.editFiller(id, current => {
+            if (current.content.some(item => item.generatedClipId === clip.id)) return null;
+            const content = [...current.content, {
+                type: 'movie', title: clip.name, duration: clip.duration,
+                generatedClipId: clip.id, key: `generated:${clip.id}`, commercials: [],
+            }];
+            return { ...current, content };
+        });
+    }
+
+    editFiller(id, edit) {
+        return this.mutate(async () => {
+            const current = await this.$loadFiller(id);
+            if (!current) return false;
+            const record = edit(current);
+            if (record) await this.writeFiller(id, record);
+            return true;
+        });
     }
 
     async createFiller(json) {
@@ -99,7 +132,11 @@ class FillerDB {
         return channels;
     }
 
-    async deleteFiller(id) {
+    deleteFiller(id) {
+        return this.mutate(() => this.removeFiller(id));
+    }
+
+    async removeFiller(id) {
         try {
             let channels = await this.getFillerChannels(id);
             await Promise.all( channels.map( async(channel) => {

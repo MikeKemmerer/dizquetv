@@ -220,7 +220,8 @@ function sourceRouter({ channelService, followedSources, generations } = {}) {
         const code = error.code;
         let http = 500;
         if (['SOURCE_INVALID_REQUEST', 'SOURCE_INVALID_CONFIG', 'SOURCE_REVISION_REQUIRED', 'RECIPE_INVALID', 'RECIPE_CALENDAR',
-            'GENERATION_INVALID_RECIPE', 'GENERATION_REVISION_REQUIRED', 'INVALID_CHANNEL_NUMBER'].includes(code)) http = 400;
+            'GENERATION_INVALID_RECIPE', 'GENERATION_REVISION_REQUIRED', 'GENERATION_DISABLE_BREAKS_FIRST',
+            'GENERATION_INVALID_CHANNEL_TYPE', 'INVALID_CHANNEL_NUMBER'].includes(code)) http = 400;
         else if (['SOURCE_NOT_FOUND', 'ENOENT'].includes(code)) http = 404;
         else if (['SOURCE_CONFLICT', 'CHANNEL_CONFLICT', 'SOURCE_ALREADY_FOLLOWED', 'SOURCE_PAUSED',
             'GENERATION_SOURCE_NOT_READY', 'GENERATION_STALE', 'GENERATION_DISABLED'].includes(code)) http = 409;

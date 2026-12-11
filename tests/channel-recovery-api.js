@@ -98,7 +98,11 @@ async function run() {
         const service = new ChannelService(new ChannelDB(folder))
         const app = express()
         app.use(express.json())
-        app.use(router({ 'ffmpeg-settings': { find: () => [{}] } }, service, {}, {}, {}, {}, {}, {}, {}))
+        const ffmpeg = { enableFFMPEGTranscoding: true }
+        const plex = { forceDirectPlay: false }
+        const { HardBreakSchedule } = require('../src/services/hard-break-schedule')
+        app.use(router({ 'ffmpeg-settings': { find: () => [ffmpeg] }, 'plex-settings': { find: () => [plex] } },
+            service, {}, {}, {}, {}, {}, {}, {}, { hardBreakSchedule: new HardBreakSchedule(service), generatedChannels: {} }))
         server = await new Promise(resolve => {
             const listener = app.listen(0, '127.0.0.1', () => resolve(listener))
         })
@@ -116,6 +120,35 @@ async function run() {
             programs: [{ title: 'Program', duration: 1000 }], fallback: [], onDemand: { isOnDemand: false } }
         assert.equal((await request('/api/channel-editor', 'PUT', { channel, expected: empty })).status, 200)
         const saved = (await request('/api/channel-editor/7')).value
+        await service.saveChannel(19, { ...channel, number: 19 })
+        const settings = '/api/channel-editor/19'
+        const base = (await request(settings)).value
+        const rules = { timeZone: 'UTC', wallClock: [{ minute: 5, duration: 2000 }] }
+        plex.forceDirectPlay = true
+        assert.equal((await request(`${settings}/hard-breaks`, 'PUT', { expected: base, rules })).status, 400)
+        assert.equal((await request(settings)).value.revision, base.revision)
+        plex.forceDirectPlay = false
+        assert.equal((await request(`${settings}/hard-breaks`, 'PUT', { expected: base, rules })).status, 200)
+        assert.equal((await request(`${settings}/hard-breaks`, 'PUT', { expected: base, rules: null })).status, 409)
+        const withBreak = (await request(settings)).value
+        assert.deepEqual(withBreak.channel._hardBreaks.rules, rules)
+        assert.equal((await request(`${settings}/generated`, 'PUT', { expected: withBreak, definition: { type: 'guide' } })).status, 400)
+        assert.equal((await request(`${settings}/hard-breaks`, 'PUT', { expected: withBreak, rules: null })).status, 200)
+        const withoutBreak = (await request(settings)).value
+        assert.equal((await request(`${settings}/generated`, 'PUT', { expected: withoutBreak, definition: { type: 'sports' } })).status, 400)
+        assert.equal((await request(`${settings}/generated`, 'PUT', { expected: withoutBreak, definition: { type: 'guide' } })).status, 200)
+        const withGenerated = (await request(settings)).value
+        assert.deepEqual(withGenerated.channel.programs, base.channel.programs)
+        assert.deepEqual(withGenerated.channel._generatedChannel, { type: 'guide' })
+        const changeMode = await request('/api/channel-editor', 'PUT', {
+            channel: { ...withGenerated.channel, onDemand: { isOnDemand: true } }, expected: withGenerated,
+        })
+        assert.equal(changeMode.status, 400)
+        assert.match(changeMode.value.error, /saved programming/)
+        assert.deepEqual((await request(settings)).value, withGenerated)
+        assert.equal((await request(`${settings}/generated`, 'PUT', { expected: withGenerated, definition: null })).status, 200)
+        assert.deepEqual((await request(settings)).value.channel.programs, base.channel.programs)
+        await service.deleteChannel(19)
         const diagnostics = '/api/channel-editor/7/filler-decision'
         const noDecision = await request(diagnostics)
         assert.equal(noDecision.cache, 'no-store')

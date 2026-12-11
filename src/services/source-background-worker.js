@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const cache = require('../channel-cache');
 const { retrySchedule } = require('./followed-sources');
 const { MAX_BYTES } = require('./source-generations');
+const { nextScheduledCheckpoint } = require('./hard-break-schedule');
 
 const LIMITS = Object.freeze({ interval: 5000, channels: 16, directoryEntries: 128, jobs: 4, cached: 128 });
 const NEVER = Number.MAX_SAFE_INTEGER;
@@ -38,11 +39,12 @@ function nextGeneration(channel, now) {
 }
 
 class SourceBackgroundWorker {
-    constructor({ channelService, followedSources, generations, now = () => channelService.recovery.now(),
+    constructor({ channelService, followedSources, generations, hardBreakSchedule = null, now = () => channelService.recovery.now(),
         timers = { setTimeout, clearTimeout } }) {
         this.channels = channelService;
         this.sources = followedSources;
         this.generations = generations;
+        this.hardBreakSchedule = hardBreakSchedule;
         this.folder = path.resolve(channelService.channelDB.folder);
         this.ownerKey = process.platform === 'win32' ? this.folder.toLowerCase() : this.folder;
         this.now = now;
@@ -153,7 +155,9 @@ class SourceBackgroundWorker {
             generation = { input, clock: nextClock(channel),
                 due: scheduled(background, input) ? background.nextAttempt : 0 };
         }
-        const result = { number, id: snapshot.id, instance: snapshot.instance, stamp, sources, generation };
+        const breakDue = this.hardBreakSchedule ? nextScheduledCheckpoint(channel) : Infinity;
+        const result = { number, id: snapshot.id, instance: snapshot.instance, revision: snapshot.revision,
+            stamp, sources, generation, breakDue };
         this.metadata.delete(number);
         this.metadata.set(number, result);
         if (this.metadata.size > LIMITS.cached) this.metadata.delete(this.metadata.keys().next().value);
@@ -182,6 +186,8 @@ class SourceBackgroundWorker {
                 const source = item.sources.find(source => source.due <= now &&
                     this.allowed(`${item.id}:${source.id}:${source.revision}`, now));
                 if (source && started < LIMITS.jobs && this.launch('discovery', item, source.id, now)) started++;
+                if (item.breakDue <= now && started < LIMITS.jobs &&
+                    this.launch('hard-break', item, null, now)) started++;
             } catch (error) {
                 this.metadata.delete(number);
                 if (error.code !== 'ENOENT') this.lastError = codeFor(error);
@@ -196,8 +202,8 @@ class SourceBackgroundWorker {
     }
 
     launch(lane, item, sourceId, now) {
-        const key = `${item.id}:${sourceId ? `${sourceId}:${item.sources.find(source => source.id === sourceId).revision}` :
-            `generation:${item.generation.input}`}`;
+        const key = `${item.id}:${lane === 'hard-break' ? `hard-break:${item.revision}` : sourceId
+            ? `${sourceId}:${item.sources.find(source => source.id === sourceId).revision}` : `generation:${item.generation.input}`}`;
         if (this.jobs.has(lane) || !this.allowed(key, now) || this.stopping) return false;
         const job = { key };
         job.work = this.execute(lane, item, sourceId, now).then(() => {
@@ -223,6 +229,11 @@ class SourceBackgroundWorker {
     async execute(lane, item, sourceId, now) {
         const snapshot = await this.channels.recovery.snapshot(item.number);
         if (!snapshot.channel || snapshot.id !== item.id || snapshot.instance !== item.instance) return;
+        if (lane === 'hard-break') {
+            if (snapshot.revision !== item.revision || nextScheduledCheckpoint(snapshot.channel) > now) return;
+            await this.hardBreakSchedule.checkpoint(item.number, snapshot, now, { running: true, scheduledTick: true });
+            return;
+        }
         if (lane === 'discovery') {
             await this.sources.check(item.number, sourceId);
             return;

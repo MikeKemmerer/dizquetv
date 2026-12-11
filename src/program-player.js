@@ -20,6 +20,7 @@
 
 let OfflinePlayer = require('./offline-player');
 let PlexPlayer = require('./plex-player');;
+const LocalFillerPlayer = require('./local-filler-player');
 const EventEmitter = require('events');
 const helperFuncs = require('./helperFuncs');
 
@@ -52,6 +53,8 @@ class ProgramPlayer {
             console.log("About to play offline stream");
             /* offline */
             this.delegate = new OfflinePlayer(false, context);
+        } else if (program.type === 'commercial' && program.generatedClipId !== undefined) {
+            this.delegate = new LocalFillerPlayer(context);
         } else {
             console.log("About to play plex stream");
             /* plex */
@@ -107,6 +110,7 @@ class ProgramPlayer {
                 err: err,
                 start: this.context.lineupItem.start,
                 streamDuration: this.context.lineupItem.streamDuration,
+                exactBounds: this.context.lineupItem.exactBounds,
             }
             this.delegate.cleanUp();
             this.delegate = new OfflinePlayer(true, this.context);

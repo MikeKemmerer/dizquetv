@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const {EventEmitter} = require('node:events');
+const {EventEmitter, once} = require('node:events');
 const {PassThrough} = require('node:stream');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -41,7 +41,7 @@ async function argumentsFor(overrides = {}, extra = {}) {
                 videoWidth: 320, videoHeight: 180, videoFramerate: 24,
                 videoCodec: 'mpeg2video', audioCodec: 'ac3', audioIndex: 'a',
                 duration: 24000, ...extra.stats,
-            }, undefined, undefined, null, extra.type || 'program');
+            }, extra.start, extra.duration, null, extra.type || 'program');
         }
         return captured;
     } finally {
@@ -77,6 +77,14 @@ async function unitTests() {
     const concat = await argumentsFor({}, {concat: true});
     assert.equal(value(concat, '-c'), 'copy');
     assert.doesNotMatch(graph(concat), /loudnorm|acompressor/, 'Do not normalize the concatenated stream twice');
+    const interval = { start: 1.125, duration: 0.875, stats: { exactBounds: true } };
+    const bounded = await argumentsFor({ normalizeAudio: false }, interval);
+    assert.equal(value(bounded, '-ss'), 1.125);
+    assert.equal(value(bounded, '-t'), '0.875');
+    assert.equal(value(bounded, '-c:v'), 'mpeg2video');
+    assert.equal(value(bounded, '-c:a'), 'ac3');
+    await assert.rejects(argumentsFor({ enableFFMPEGTranscoding: false }, interval), /require transcoding/);
+    await assert.rejects(argumentsFor({}, { ...interval, start: undefined }), /input offset/);
     const trim = graph(await argumentsFor({audioVolumePercent: 50}));
     assert(trim.indexOf('loudnorm') < trim.indexOf('volume=0.5'));
     assert(trim.indexOf('volume=0.5') < trim.indexOf('alimiter'));
@@ -103,6 +111,7 @@ async function unitTests() {
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/program-player.js'), 'utf8'), {
         module, console: {log() {}},
         require(name) {
+            if (name === './local-filler-player') return class Local {};
             if (name === './offline-player' || name === './plex-player') {
                 return class {constructor(context) {received = context;}};
             }
@@ -114,35 +123,41 @@ async function unitTests() {
     assert.equal(received.ffmpegSettings.normalizeAudio, true, 'HLS must not bypass loudness normalization');
     assert.equal(received.ffmpegSettings.disableAudioPadding, true);
     assert.equal(settings.normalizeResolution, true, 'HLS overrides must not mutate shared settings');
-    let receivedPlexSettings;
+    const managedContext = {ffmpegSettings: {...settings}, lineupItem: {type: 'commercial', generatedClipId: 'fixture'}, channel: {}};
+    assert.equal(new module.exports(managedContext).delegate.constructor.name, 'Local');
+    let receivedPlexSettings, receivedStreamArgs, directPlay = true;
     const plexModule = {exports: {}};
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/plex-player.js'), 'utf8'), {
         module: plexModule, console,
         require(name) {
             if (name === './plexTranscoder') return class {
-                constructor(client, server, settings) {receivedPlexSettings = settings;}
-                async getStream() {return {directPlay: true, streamUrl: 'synthetic.wav', streamStats: {}};}
+                constructor(client, server, settings, channel, lineup) {
+                    receivedPlexSettings = settings;
+                    this.currTimeS = lineup.start / 1000;
+                }
+                async getStream() {return {directPlay, streamUrl: 'synthetic.wav', streamStats: {}};}
                 startUpdatingPlex() {}
                 stopUpdatingPlex() {}
             };
             if (name === './ffmpeg') return class extends EventEmitter {
                 setAudioOnly() {}
-                async spawnStream() {return new PassThrough();}
+                async spawnStream(...args) {receivedStreamArgs = args; return new PassThrough();}
                 kill() {}
             };
-            if (name === './constants') return {SLACK: 0};
+            if (name === './constants') return {SLACK: 3000};
             if (name === './helperFuncs') return {};
             return require(name);
         },
     });
     const plexSettings = {audioBoost: '160'};
+    const db = {
+        'client-id': {find: () => [{clientId: 'synthetic'}]},
+        'plex-servers': {find: () => [{uri: 'http://127.0.0.1'}]},
+        'plex-settings': {find: () => [plexSettings]},
+    };
     for (const [enabled, normalize] of [[true, true], [true, false], [false, true]]) {
         const player = new plexModule.exports({
-            db: {
-                'client-id': {find: () => [{clientId: 'synthetic'}]},
-                'plex-servers': {find: () => [{uri: 'http://127.0.0.1'}]},
-                'plex-settings': {find: () => [plexSettings]},
-            },
+            db,
             ffmpegSettings: {enableFFMPEGTranscoding: enabled, normalizeAudio: normalize},
             lineupItem: {type: 'commercial'}, channel: {},
         });
@@ -151,6 +166,27 @@ async function unitTests() {
         assert.equal(receivedPlexSettings.audioBoost, enabled && normalize ? '100' : '160');
         assert.equal(plexSettings.audioBoost, '160', 'Do not overwrite the saved Plex boost setting');
         player.cleanUp();
+    }
+    const timing = { type: 'program', start: 1125, streamDuration: 875, duration: 4000 };
+    const makePlayer = (lineupItem, enableFFMPEGTranscoding) => new plexModule.exports({
+        db, lineupItem, channel: {}, ffmpegSettings: { enableFFMPEGTranscoding },
+    });
+    const legacy = makePlayer(timing, true);
+    await legacy.play(new PassThrough());
+    assert.equal(receivedStreamArgs[3], undefined, 'Ordinary programming retains the legacy tail slack.');
+    legacy.cleanUp();
+    const exact = makePlayer({ ...timing, exactBounds: true }, true);
+    await exact.play(new PassThrough());
+    assert.equal(receivedStreamArgs[1].exactBounds, true);
+    assert.deepEqual(receivedStreamArgs.slice(2, 4), [1.125, 0.875]);
+    exact.cleanUp();
+    await assert.rejects(makePlayer({ ...timing, exactBounds: true }, false).play(new PassThrough()), /require FFmpeg/);
+    directPlay = false;
+    const upstreamTranscode = makePlayer({ ...timing, exactBounds: true }, true);
+    try {
+        await assert.rejects(upstreamTranscode.play(new PassThrough()), /seekable Plex source/);
+    } finally {
+        upstreamTranscode.cleanUp();
     }
     console.log('FFmpeg audio normalization argument and routing checks passed.');
 }
@@ -257,7 +293,106 @@ async function integrationTests() {
 
 async function main() {
     await unitTests();
-    if (process.env.FFMPEG_AUDIO_INTEGRATION === '1') await integrationTests();
+    await generatedFillerTests();
+    if (process.env.FFMPEG_AUDIO_INTEGRATION === '1') {
+        await integrationTests();
+        await generatedFillerTests(true);
+    }
+}
+
+async function generatedFillerTests(realPlayback = false) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dizquetv-local-filler-'));
+    const oldDatabase = process.env.DATABASE;
+    process.env.DATABASE = root;
+    const id = '45eaa858-62f5-4bdd-85bb-16c527c2546c';
+    const folder = path.join(root, 'generated-filler');
+    const clip = { title: 'Synthetic station ID', generatedClipId: id, duration: 4000 };
+    const helper = require('../src/helperFuncs');
+    const cache = require('../src/channel-cache');
+    const channel = {number: 994, name: 'Synthetic filler', fillerRepeatCooldown: 30_000};
+    const keys = new Map();
+    const playTime = {update: (_, key, at) => keys.set(key, at), getProgramLastPlayTime: (_, key) => keys.get(key) || 0};
+    const picker = [{id: 'generated', content: [clip], cooldown: 0, weight: 1}];
+    const flex = {program: {isOffline: true, duration: 2500}, timeElapsed: 0};
+    const opts = {
+        ffmpegPath: process.env.FFMPEG_PATH || 'ffmpeg', enableFFMPEGTranscoding: true,
+        noRealTime: true, normalizeAudio: true, normalizeAudioCodec: true,
+        normalizeVideoCodec: true, normalizeResolution: false, targetResolution: '1280x720',
+        maxFPS: 60, audioVolumePercent: 100, audioChannels: 2, audioSampleRate: 48,
+        audioEncoder: 'ac3', audioBitrate: 160, audioBufSize: 50,
+        videoEncoder: 'mpeg2video', videoBitrate: 2000, videoBufSize: 4000, threads: 2,
+    };
+    try {
+        const [item] = helper.createLineup(playTime, flex, channel, picker, false);
+        assert.equal(item.generatedClipId, id);
+        const now = Date.now();
+        cache.recordPlayback(playTime, channel.number, now, item);
+        assert(cache.getProgramLastPlayTime(playTime, channel.number, clip) > 0);
+        assert.equal(cache.getProgramLastPlayTime(playTime, channel.number, {...clip, generatedClipId: `${id}other`}), 0);
+        assert.equal(cache.getCurrentLineupItem(channel.number, now, {exactBoundaries: true}).generatedClipId, id);
+        const context = {lineupItem: {...item, start: 1125, streamDuration: 875, exactBounds: true, noRealTime: true},
+            ffmpegSettings: opts, channel};
+        if (!realPlayback) {
+            const LocalFillerPlayer = require('../src/local-filler-player');
+            await assert.rejects(new LocalFillerPlayer(context).play(new PassThrough()), /^Error: Generated filler clip is unavailable\.$/);
+            await assert.rejects(new LocalFillerPlayer({...context, lineupItem: {...context.lineupItem, generatedClipId: 'not-an-id'}})
+                .play(new PassThrough()), /Invalid generated filler clip ID/);
+            return;
+        }
+        for (const relative of ['ffmpeg', 'local-filler-player', 'program-player']) {
+            delete require.cache[require.resolve(`../src/${relative}`)];
+        }
+        const ProgramPlayer = require('../src/program-player');
+        fs.mkdirSync(folder);
+        const picture = 'color=red:s=1280x720:r=30:d=1[r];color=blue:s=1280x720:r=30:d=3[b];[r][b]concat=n=2:v=1:a=0';
+        ffmpeg(['-f', 'lavfi', '-i', picture, '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+            '-t', '4', '-threads', '2', '-c:v', 'libx264', '-g', '120', '-sc_threshold', '0',
+            '-c:a', 'aac', path.join(folder, `${id}.mp4`)]);
+        const player = new ProgramPlayer(context);
+        const out = new PassThrough();
+        const chunks = [];
+        out.on('data', chunk => chunks.push(chunk));
+        try {
+            const stream = await player.play(out);
+            assert.deepEqual(await once(stream, 'end', {signal: AbortSignal.timeout(15_000)}), [{successful: true}]);
+        } finally {
+            player.cleanUp();
+        }
+        const transport = path.join(root, 'stream.ts');
+        fs.writeFileSync(transport, Buffer.concat(chunks));
+        const info = probe(transport);
+        assert.deepEqual(info.streams.map(s => s.codec_name), ['mpeg2video', 'ac3']);
+        assert(Math.abs(Number(info.format.duration) - 0.875) < 0.08);
+        const pixelFile = path.join(root, 'first-frame.rgb');
+        ffmpeg(['-v', 'error', '-i', transport, '-vf', 'scale=1:1,format=rgb24', '-frames:v', '1',
+            '-threads', '1', '-f', 'rawvideo', pixelFile]);
+        const pixel = fs.readFileSync(pixelFile);
+        assert(pixel.length === 3 && pixel[2] > 200 && pixel[0] < 30, 'Seek must begin in the blue segment beyond the first keyframe.');
+        ffmpeg(['-v', 'error', '-i', transport, '-map', '0:v', '-map', '0:a', '-f', 'null', '-']);
+        const file = path.join(folder, `${id}.mp4`);
+        fs.writeFileSync(file, 'invalid media fixture');
+        const broken = new ProgramPlayer(context);
+        const discarded = new PassThrough();
+        discarded.resume();
+        try {
+            const stream = await broken.play(discarded);
+            assert.deepEqual(await once(stream, 'end', {signal: AbortSignal.timeout(15_000)}), [{successful: false}]);
+        } finally {
+            broken.cleanUp();
+        }
+        if (process.platform !== 'win32') {
+            fs.unlinkSync(file);
+            fs.symlinkSync(transport, file);
+            const LocalFillerPlayer = require('../src/local-filler-player');
+            await assert.rejects(new LocalFillerPlayer(context).play(new PassThrough()), /Generated filler clip is unavailable/);
+        }
+        console.log('Managed filler lineup, cached identity, shared transcoder and seek decode passed.');
+    } finally {
+        cache.clearPlayback(channel.number);
+        if (oldDatabase === undefined) delete process.env.DATABASE;
+        else process.env.DATABASE = oldDatabase;
+        fs.rmSync(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 100});
+    }
 }
 
 main().catch(error => {console.error(error); process.exitCode = 1;});

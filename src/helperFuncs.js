@@ -1,6 +1,8 @@
 module.exports = {
     getCurrentProgramAndTimeElapsed: getCurrentProgramAndTimeElapsed,
     createLineup: createLineup,
+    selectHardBreakItem: selectHardBreakItem,
+    createHardBreakProgramItem: createHardBreakProgramItem,
     getWatermark: getWatermark,
     generateChannelContext: generateChannelContext,
 }
@@ -134,6 +136,7 @@ function createLineup(programPlayTime, obj, channel, fillers, isFirst, decision)
             lineup.push({   // just add the video, starting at 0, playing the entire duration
                 type: 'commercial',
                 title: filler.title,
+                ...(filler.generatedClipId === undefined ? {} : { generatedClipId: filler.generatedClipId }),
                 key: filler.key,
                 plexFile: filler.plexFile,
                 file: filler.file,
@@ -168,7 +171,7 @@ function createLineup(programPlayTime, obj, channel, fillers, isFirst, decision)
         return lineup;
     }
     let originalTimeElapsed = timeElapsed;
-    if (timeElapsed < 30000) {
+    if (!obj.exactBounds && timeElapsed < 30000) {
         timeElapsed = 0
     }
     beginningOffset = Math.max(0, originalTimeElapsed - timeElapsed);
@@ -181,7 +184,8 @@ function createLineup(programPlayTime, obj, channel, fillers, isFirst, decision)
                         file: activeProgram.file,
                         ratingKey: activeProgram.ratingKey,
                         start:  timeElapsed,
-                        streamDuration: activeProgram.duration - timeElapsed,
+                        streamDuration: obj.exactBounds ? obj.streamDuration : activeProgram.duration - timeElapsed,
+                        ...(obj.exactBounds ? { exactBounds: true } : {}),
                         beginningOffset: beginningOffset,
                         duration: activeProgram.duration,
                         serverKey: activeProgram.serverKey,
@@ -193,14 +197,41 @@ function weighedPick(a, total) {
     return random.bool(a, total);
 }
 
-function pickRandomWithMaxDuration(programPlayTime, channel, fillers, maxDuration, decision) {
+function createHardBreakProgramItem(program, offset, duration) {
+    if (!program || program.isOffline || program.err !== undefined || !Number.isSafeInteger(program.duration) ||
+        !Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(duration) ||
+        duration < 1 || duration > program.duration - offset) {
+        throw new RangeError('Invalid interrupted program interval.');
+    }
+    return createLineup(null, { program, timeElapsed: offset, streamDuration: duration, exactBounds: true })[0];
+}
+
+function selectHardBreakItem(programPlayTime, channel, fillers, remaining, at) {
+    if (!Number.isSafeInteger(remaining) || remaining < 1 || !Number.isSafeInteger(at)) {
+        throw new RangeError('Invalid hard break playback window.');
+    }
+    const { filler } = pickRandomWithMaxDuration(programPlayTime, channel, fillers, remaining, undefined,
+        { strictFit: true, at });
+    if (!filler) return { type: 'offline', title: 'Scheduled Break', duration: remaining,
+        start: 0, streamDuration: remaining, exactBounds: true };
+    return {
+        type: 'commercial', title: filler.title, generatedClipId: filler.generatedClipId,
+        key: filler.key, plexFile: filler.plexFile, file: filler.file, ratingKey: filler.ratingKey,
+        start: 0, duration: filler.duration, streamDuration: filler.duration, exactBounds: true,
+        fillerId: filler.fillerId, serverKey: filler.serverKey,
+    };
+}
+
+function pickRandomWithMaxDuration(programPlayTime, channel, fillers, maxDuration, decision,
+    { strictFit = false, at = Date.now() } = {}) {
     let list = [];
     for (let i = 0; i < fillers.length; i++) {
         list = list.concat(fillers[i].content);
     }
     let pick1 = null;
 
-    let t0 = (new Date()).getTime();
+    const t0 = at;
+    const slack = strictFit ? 0 : SLACK;
     const observed = decision ? new Map() : null;
     let selectedKey;
     function explain(key, clip, reason, value) {
@@ -244,7 +275,7 @@ function pickRandomWithMaxDuration(programPlayTime, channel, fillers, maxDuratio
         let clip = list[i];
         const key = decision ? `${j}:${i}` : undefined;
         // a few extra milliseconds won't hurt anyone, would it? dun dun dun
-        if (clip.duration <= maxDuration + SLACK ) {
+        if (clip.duration <= maxDuration + slack && (!strictFit || (Number.isSafeInteger(clip.duration) && clip.duration > 0))) {
             let t1 = channelCache.getProgramLastPlayTime(programPlayTime, channel.number, clip );
             if (t1 > maximumPlayTimeAllowed) {
                 if (decision) explain(key, clip, 'older-preference');
@@ -252,11 +283,11 @@ function pickRandomWithMaxDuration(programPlayTime, channel, fillers, maxDuratio
             }
             let timeSince = ( (t1 == 0) ?  D :  (t0 - t1) );
 
-            const clipCoolingDown = timeSince < channel.fillerRepeatCooldown - SLACK;
+            const clipCoolingDown = timeSince < channel.fillerRepeatCooldown - slack;
             if (clipCoolingDown) {
                 let w = channel.fillerRepeatCooldown - timeSince;
                 if (decision) explain(key, clip, 'clip-cooldown', w);
-                if (clip.duration + w <= maxDuration + SLACK) {
+                if (clip.duration + w <= maxDuration + slack) {
                     minimumWait = Math.min(minimumWait, w);
                 }
                 timeSince = 0;
@@ -264,7 +295,7 @@ function pickRandomWithMaxDuration(programPlayTime, channel, fillers, maxDuratio
             } else if (!pickedList) {
                 let t1 = channelCache.getFillerLastPlayTime( channel.number, fillers[j].id );
                 let timeSince = ( (t1 == 0) ?  D :  (t0 - t1) );
-                if (timeSince + SLACK >= fillers[j].cooldown) {
+                if (timeSince + slack >= fillers[j].cooldown) {
                     //should we pick this list?
                     listM += fillers[j].weight;
                     if ( weighedPick(fillers[j].weight, listM) ) {
@@ -278,7 +309,7 @@ function pickRandomWithMaxDuration(programPlayTime, channel, fillers, maxDuratio
                 } else {
                     let w = fillers[j].cooldown - timeSince;
                     if (decision) explain(key, clip, 'list-cooldown', w);
-                    if (clip.duration + w <= maxDuration + SLACK) {
+                    if (clip.duration + w <= maxDuration + slack) {
                         minimumWait = Math.min(minimumWait, w);
                     }
     

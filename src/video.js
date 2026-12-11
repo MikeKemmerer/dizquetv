@@ -9,17 +9,56 @@ const channelCache  = require('./channel-cache')
 const wereThereTooManyAttempts = require('./throttler');
 
 module.exports = { router: video, shutdown: shutdown }
+const { canReadHardBreaks } = require('./services/hard-break-schedule');
 
 let StreamCount = 0;
 
 let stopPlayback = false;
+const MAX_REDIRECT_DEPTH = 16;
+const MAX_EXACT_SESSIONS = 128;
+const MAX_BOUNDARY_DELAY = 2000;
 
 async function shutdown() {
     stopPlayback = true;
 }
 
-function video( channelService, fillerDB, db, programmingService, activeChannelService, programPlayTimeDB ) {
+function video( channelService, fillerDB, db, programmingService, activeChannelService, programPlayTimeDB,
+    hardBreakSchedule = null, generatedChannels = null ) {
     var router = express.Router()
+    const exactSessions = new Map();
+    const isLocal = req => req.socket?.localAddress && req.socket.localAddress === req.socket.remoteAddress;
+
+    function serveGenerated(channel, res, audioOnly, ffmpegSettings) {
+        if (!generatedChannels || audioOnly || ffmpegSettings.enableFFMPEGTranscoding !== true) {
+            return res.status(503).send('This generated channel requires transcoded video.');
+        }
+        return generatedChannels.serve(channel, res);
+    }
+
+    async function mayReachHardBreaks(channel) {
+        const pending = new Map([[channel.number, channel]]);
+        const visited = new Set([channel.number]);
+        let remainingPrograms = 100000;
+        try {
+            for (const [number, saved] of pending) {
+                const current = saved || await channelService.getChannel(number);
+                if (!current) continue;
+                if (current._hardBreaks) return true;
+                for (const program of current.programs) {
+                    if (--remainingPrograms < 0) return true;
+                    if (!program.isOffline || program.type !== 'redirect') continue;
+                    const target = Number(program.channel);
+                    if (!Number.isInteger(target) || visited.has(target)) continue;
+                    if (visited.size >= 64) return true;
+                    visited.add(target);
+                    pending.set(target, null);
+                }
+            }
+        } catch {
+            return true;
+        }
+        return false;
+    }
 
     router.get('/setup', (req, res) => {
         let ffmpegSettings = db['ffmpeg-settings'].find()[0]
@@ -73,6 +112,11 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
         }
 
         let ffmpegSettings = db['ffmpeg-settings'].find()[0]
+
+        if (channel._generatedChannel) {
+            if (step > 0) return res.end();
+            return serveGenerated(channel, res, audioOnly, ffmpegSettings);
+        }
 
         // Check if ffmpeg path is valid
         if (!fs.existsSync(ffmpegSettings.ffmpegPath)) {
@@ -176,6 +220,13 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
 
         let ffmpegSettings = db['ffmpeg-settings'].find()[0]
 
+        if (channel._generatedChannel) {
+            if (m3u8 || Number.isFinite(session)) {
+                return res.status(409).send('Tune to the generated channel directly.');
+            }
+            return serveGenerated(channel, res, audioOnly, ffmpegSettings);
+        }
+
         // Check if ffmpeg path is valid
         if (!fs.existsSync(ffmpegSettings.ffmpegPath)) {
             res.status(500).send("FFMPEG path is invalid. The file (executable) doesn't exist.")
@@ -188,7 +239,29 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
             isBetween = false;
         }
 
-        if (!isLoading && !isBetween && programmingService.prepareChannel) {
+        const continuity = isLocal(req) ? exactSessions.get(session) : null;
+        const useContinuity = continuity?.number === number && !m3u8 && !isLoading && !isBetween;
+        if (useContinuity) {
+            const boundary = continuity.next;
+            continuity.next = undefined;
+            if (boundary !== undefined && Math.abs(t0 - boundary) <= MAX_BOUNDARY_DELAY &&
+                channel._hardBreaks?.clock?.at <= boundary) {
+                // FFmpeg can finish a bounded input early or late. Preserve adjacent
+                // media offsets without advancing the shared clock ahead of wall time.
+                if (boundary > t0) await new Promise(resolve => setTimeout(resolve, boundary - t0));
+                if (res.destroyed) return;
+                const latest = await channelService.getChannel(number);
+                if (res.destroyed) return;
+                if (!latest) return res.status(404).send("Channel doesn't exist");
+                const now = Date.now();
+                t0 = latest._hardBreaks?.clock?.at <= boundary &&
+                    latest._revision === channel._revision && boundary <= now ? boundary : now;
+                channel = latest;
+            }
+        }
+
+        const scheduledBreaks = !isLoading && !isBetween && hardBreakSchedule && channel._hardBreaks;
+        if (!scheduledBreaks && !isLoading && !isBetween && programmingService.prepareChannel) {
             channel = await programmingService.prepareChannel(t0, channel);
             if (!channel) { res.status(404).send("Channel doesn't exist"); return; }
         }
@@ -202,6 +275,33 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
       let brandChannel = channel;
       let redirectChannels = [];
       let upperBounds = [];
+      let exactRedirectChain = false;
+      let breakViewersClosed = false;
+      const breakViewers = new Set();
+      const releaseBreakViewers = () => {
+          if (breakViewersClosed) return;
+          breakViewersClosed = true;
+          res.removeListener('close', releaseBreakViewers);
+          for (const number of breakViewers) activeChannelService.registerChannelStopped(Date.now(), number);
+      };
+      const readCached = async candidate => {
+          const cached = channelCache.getCurrentLineupItem(candidate.number, t0, {
+              exactBoundaries: Boolean(candidate._sourceAutomation?.enabled),
+          });
+          if (cached && hardBreakSchedule && cached.redirectChannels?.length > 1) {
+              if (cached.redirectChannels.length > MAX_REDIRECT_DEPTH) return null;
+              try {
+                  for (const { number } of cached.redirectChannels) {
+                      if (number === candidate.number) continue;
+                      const target = await channelService.getChannel(number);
+                      if (!target || target._hardBreaks) return null;
+                  }
+              } catch {
+                  return null;
+              }
+          }
+          return cached;
+      };
 
       const GAP_DURATION = constants.GAP_DURATION;
       if (isLoading) {
@@ -224,41 +324,100 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
             redirectChannels: [channel],
             start: 0,
         };
-      } else {
-        lineupItem = channelCache.getCurrentLineupItem( channel.number, t0, {
-            exactBoundaries: Boolean(channel._sourceAutomation && channel._sourceAutomation.enabled),
-        });
+      } else if (!scheduledBreaks) {
+        lineupItem = await readCached(channel);
       }
       if (lineupItem != null) {
           redirectChannels = lineupItem.redirectChannels;
           upperBounds = lineupItem.upperBounds;
           brandChannel = redirectChannels[ redirectChannels.length -1];
-      } else {
-        prog = programmingService.getCurrentProgramAndTimeElapsed(t0, channel);
-        activeChannelService.peekChannel(t0, channel.number);
-
+      } else if (lineupItem == null) {
+        const visited = new Set();
         while (true) {
-            redirectChannels.push(  helperFuncs.generateChannelContext(brandChannel) );
-            upperBounds.push( prog.program.duration - prog.timeElapsed );
+            visited.add(brandChannel.number);
+            let bound;
+            if (hardBreakSchedule && brandChannel._hardBreaks) {
+                exactRedirectChain = true;
+                const plexSettings = db['plex-settings']?.find()[0];
+                if (!canReadHardBreaks(brandChannel) || ffmpegSettings.enableFFMPEGTranscoding !== true ||
+                    plexSettings?.forceDirectPlay) {
+                    if (breakViewers.size) releaseBreakViewers();
+                    res.status(503).send('Scheduled break playback is unavailable for this channel configuration.');
+                    return;
+                }
+                if (res.destroyed || breakViewersClosed) return;
+                if (brandChannel.onDemand?.isOnDemand) {
+                    if (!breakViewers.size) res.once('close', releaseBreakViewers);
+                    breakViewers.add(brandChannel.number);
+                    activeChannelService.registerChannelActive(t0, brandChannel.number);
+                }
+                try {
+                    const recovery = channelService.recovery;
+                    const identity = { ...recovery.identity(brandChannel), instance: recovery.instance };
+                    const fillers = await fillerDB.getFillersFromChannel(brandChannel);
+                    const { selection, channel: saved } = await hardBreakSchedule.checkpoint(brandChannel.number, identity, t0,
+                        { running: true, fillers, forPlayback: true, shouldPlay: () => !breakViewersClosed && !res.destroyed });
+                    if (breakViewersClosed || res.destroyed) return;
+                    if (!selection) throw new Error('No scheduled break position.');
+                    const { span, lineup } = selection;
+                    if (span.kind === 'hold' && saved._hardBreaks.generation && programmingService.prepareChannel) {
+                        await programmingService.prepareChannel(t0, saved);
+                        if (breakViewersClosed || res.destroyed) return;
+                    }
+                    if (brandChannel.number === channel.number) channel = saved;
+                    brandChannel = saved;
+                    bound = span.duration;
+                    lineupItem = lineup;
+                    const program = span.index === undefined ? null : saved.programs[span.index];
+                    prog = { program: program?.type === 'redirect' && program.isOffline ? program :
+                        { isOffline: true, duration: bound }, timeElapsed: 0 };
+                } catch {
+                    if (breakViewersClosed || res.destroyed) return;
+                    if (breakViewers.size) releaseBreakViewers();
+                    res.status(503).send('The scheduled break position is temporarily unavailable.');
+                    return;
+                }
+            } else {
+                prog = programmingService.getCurrentProgramAndTimeElapsed(t0, brandChannel,
+                    { exactBoundaries: exactRedirectChain || Boolean(hardBreakSchedule) });
+                if (hardBreakSchedule && !exactRedirectChain && !brandChannel._sourceAutomation?.enabled &&
+                    prog.program.duration > 2 * constants.SLACK &&
+                    prog.timeElapsed > prog.program.duration - constants.SLACK) {
+                    const next = brandChannel.programs[(prog.programIndex + 1) % brandChannel.programs.length];
+                    if ([prog.program, next].some(item => item?.isOffline && item.type === 'redirect') &&
+                        await mayReachHardBreaks(brandChannel)) {
+                        exactRedirectChain = true;
+                    } else {
+                        prog = programmingService.getCurrentProgramAndTimeElapsed(t0, brandChannel);
+                    }
+                }
+                bound = prog.program.duration - prog.timeElapsed;
+            }
+            activeChannelService.peekChannel(t0, brandChannel.number);
+            redirectChannels.push(helperFuncs.generateChannelContext(brandChannel));
+            upperBounds.push(bound);
 
-            if ( !(prog.program.isOffline) || (prog.program.type != 'redirect') ) {
+            if (lineupItem || !(prog.program.isOffline) || prog.program.type !== 'redirect') {
                 break;
             }
-            channelCache.recordPlayback(programPlayTimeDB,
-                brandChannel.number, t0, {
-                /*type: 'offline',*/
-                title: 'Error',
-                err: Error("Recursive channel redirect found"),
-                duration : 60000,
-                start: 0,
-            });
-
-
-
-            let newChannelNumber= prog.program.channel;
-            let newChannel = await channelService.getChannel(newChannelNumber);
-            if (newChannel && programmingService.prepareChannel) newChannel = await programmingService.prepareChannel(t0, newChannel);
-
+            const newChannelNumber = Number(prog.program.channel);
+            if (visited.has(newChannelNumber) || (hardBreakSchedule && visited.size >= MAX_REDIRECT_DEPTH)) {
+                prog = { program: { isOffline: true, err: Error('Recursive or excessive channel redirect'),
+                    duration: Math.min(bound, 60000) }, timeElapsed: 0 };
+                break;
+            }
+            let newChannel;
+            try {
+                newChannel = await channelService.getChannel(newChannelNumber);
+                if (newChannel && !(hardBreakSchedule && newChannel._hardBreaks) && programmingService.prepareChannel) {
+                    newChannel = await programmingService.prepareChannel(t0, newChannel);
+                }
+            } catch (error) {
+                if (!exactRedirectChain) throw error;
+                if (breakViewers.size) releaseBreakViewers();
+                if (!res.destroyed) res.status(503).send('The scheduled redirect target is temporarily unavailable.');
+                return;
+            }
             if (newChannel == null) {
                 let err = Error("Invalid redirect to a channel that doesn't exist");
                 console.error("Invalid redirect to channel that doesn't exist.", err);
@@ -266,22 +425,23 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
                     program: {
                         isOffline: true,
                         err: err,
-                        duration : 60000,
+                        duration : Math.min(bound, 60000),
                     },
                     timeElapsed: 0,
                 }
-                continue;
+                break;
+            }
+            if (newChannel._generatedChannel) {
+                prog = {
+                    program: { isOffline: true, duration: bound, err: Error('Tune to the generated channel directly.') },
+                    timeElapsed: 0,
+                };
+                break;
             }
             brandChannel = newChannel;
-            lineupItem = channelCache.getCurrentLineupItem( newChannel.number, t0, {
-                exactBoundaries: Boolean(newChannel._sourceAutomation && newChannel._sourceAutomation.enabled),
-            });
-            if (lineupItem != null) {
-                lineupItem = JSON.parse( JSON.stringify(lineupItem)) ;
-                break;
-            } else {
-                prog = programmingService.getCurrentProgramAndTimeElapsed(t0, newChannel);
-                activeChannelService.peekChannel(t0, newChannel.number);
+            if (!exactRedirectChain && !(hardBreakSchedule && newChannel._hardBreaks)) {
+                lineupItem = await readCached(newChannel);
+                if (lineupItem) break;
             }
         }
       }
@@ -290,7 +450,7 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
             res.status(500).send("server error");
             throw Error("Shouldn't prog be non-null?");
         }
-        if (prog.program.isOffline && channel.programs.length == 1 && prog.programIndex != -1) {
+        if (!exactRedirectChain && prog.program.isOffline && !prog.program.err && channel.programs.length == 1 && prog.programIndex != -1) {
             //there's only one program and it's offline. So really, the channel is
             //permanently offline, it doesn't matter what duration was set
             //and it's best to give it a long duration to ensure there's always
@@ -300,7 +460,7 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
                 duration: t,
                 isOffline : true,
             };
-        } else if ( allowSkip && !(channel._sourceAutomation && channel._sourceAutomation.enabled) &&
+        } else if ( allowSkip && !exactRedirectChain && !prog.program.err && !(channel._sourceAutomation && channel._sourceAutomation.enabled) &&
             (prog.program.isOffline && prog.program.duration - prog.timeElapsed <= constants.SLACK + 1) ) {
             //it's pointless to show the offline screen for such a short time, might as well
             //skip to the next program
@@ -314,15 +474,25 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
         if ( (prog == null) || (typeof(prog) === 'undefined') || (prog.program == null) || (typeof(prog.program) == "undefined") ) {
             throw "No video to play, this means there's a serious unexpected bug or the channel db is corrupted."
         }
-        let fillers = await fillerDB.getFillersFromChannel(brandChannel);
         try {
+            const fillers = await fillerDB.getFillersFromChannel(brandChannel);
+            if (breakViewersClosed || res.destroyed) return;
             const decision = prog.program.isOffline && channelService.recordFillerDecision ? {} : undefined;
-            let lineup = helperFuncs.createLineup(programPlayTimeDB, prog, brandChannel, fillers, isFirst, decision)
+            if (exactRedirectChain) prog = { ...prog, exactBounds: true, streamDuration: Math.min(...upperBounds) };
+            let lineup = helperFuncs.createLineup(programPlayTimeDB, prog, brandChannel, fillers,
+                exactRedirectChain ? false : isFirst, decision);
             lineupItem = lineup.shift();
+            if (exactRedirectChain) {
+                lineupItem.exactBounds = true;
+                lineupItem.beginningOffset = 0;
+            }
             if (decision?.outcome) channelService.recordFillerDecision(brandChannel, decision);
         } catch (err) {
             console.log("Error when attempting to pick video: " +err.stack);
-            lineupItem = {
+            lineupItem = exactRedirectChain ? {
+                type: 'offline', err, duration: Math.min(...upperBounds), start: 0,
+                streamDuration: Math.min(...upperBounds), exactBounds: true,
+            } : {
                 isOffline: true,
                 err: err,
                 duration : 60000,
@@ -331,7 +501,7 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
       }
 
         if ( !isBetween && !isLoading && (lineupItem != null) ) {
-            let upperBound = 1000000000;
+            let upperBound = exactRedirectChain ? Math.min(...upperBounds) : 1000000000;
             let beginningOffset = 0;
             if (typeof(lineupItem.beginningOffset) !== 'undefined') {
                 beginningOffset = lineupItem.beginningOffset;
@@ -350,7 +520,8 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
                     lineupItem.streamDuration = Math.min(u2, u);
                     upperBound = lineupItem.streamDuration;
                 }
-                channelCache.recordPlayback( programPlayTimeDB, redirectChannels[i].number, t0, lineupItem );
+                channelCache.recordPlayback(programPlayTimeDB, redirectChannels[i].number, t0, lineupItem,
+                    { cacheLineup: !exactRedirectChain, preserveCooldown: exactRedirectChain });
             }
         }
  
@@ -372,12 +543,15 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
         }
         console.log("=========================================================");
 
-        if (! isLoading && ! isBetween) {
+        if (!isLoading && !isBetween && !exactRedirectChain) {
             channelCache.recordPlayback(programPlayTimeDB, channel.number, t0, lineupItem);
         }
         if (wereThereTooManyAttempts(session, lineupItem)) {
             console.error("There are too many attempts to play the same item in a short period of time, playing the error stream instead.");
-            lineupItem = {
+            lineupItem = lineupItem.exactBounds ? {
+                type: 'offline', err: Error("Too many attempts, throttling.."), start: 0,
+                streamDuration: lineupItem.streamDuration, exactBounds: true,
+            } : {
                 isOffline: true,
                 err: Error("Too many attempts, throttling.."),
                 duration : 60000,
@@ -401,6 +575,7 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
         let stop = () => {
             if (!stopped) {
                 stopped = true;
+                if (breakViewers.size) releaseBreakViewers();
                 player.cleanUp();
                 player = null;
                 res.end();
@@ -411,15 +586,20 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
             'Content-Type': 'video/mp2t'
         });
 
-        shieldActiveChannels(redirectChannels, t0, constants.START_CHANNEL_GRACE_PERIOD);
+        const stopDuringStartup = () => stop();
+        const legacyViewers = redirectChannels.filter(context => !breakViewers.has(context.number));
+        if (legacyViewers.length) shieldActiveChannels(legacyViewers, t0, constants.START_CHANNEL_GRACE_PERIOD);
+        if (breakViewers.size) res.once('close', stopDuringStartup);
 
         let t1;
 
         try {
             playerObj = await player.play(res);
+            if (stopped) return;
             t1 = (new Date()).getTime();
             console.log( `Player Latency: (${t1-t0})ms` );
         } catch (err) {
+            if (stopped) return;
             console.log("Error when attempting to play video: " +err.stack);
             try {
                 res.status(500).send("Unable to start playing video.").end();
@@ -428,6 +608,8 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
             }
             stop();
             return;
+        } finally {
+            if (breakViewers.size) res.removeListener('close', stopDuringStartup);
         }
 
         if (! isLoading) {
@@ -442,8 +624,8 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
 
             // we have to do it for every single redirected channel...
 
-            for (let i = redirectChannels.length-1; i >= 0; i--) {
-                activeChannelService.registerChannelActive(t0,  redirectChannels[i].number);
+            for (let i = legacyViewers.length-1; i >= 0; i--) {
+                activeChannelService.registerChannelActive(t0, legacyViewers[i].number);
             }
             let listener = (data) => {
                 if (data.ignoreOnDemand) {
@@ -459,7 +641,7 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
                     }
                     if (shouldStop) {
                         console.log("Playing channel has received an update.");
-                        shieldActiveChannels( redirectChannels, t0, constants.CHANNEL_STOP_SHIELD )
+                        if (legacyViewers.length) shieldActiveChannels(legacyViewers, t0, constants.CHANNEL_STOP_SHIELD);
                         setTimeout(stop, 100);
                     }
                 } catch (error) {
@@ -476,8 +658,8 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
                     stopDetected = true;
                     let t1 = new Date().getTime();
                     t1 =  Math.max( t0 + 1, t1  - constants.FORGETFULNESS_BUFFER - b );
-                    for (let i = redirectChannels.length-1; i >= 0; i--) {
-                        activeChannelService.registerChannelStopped(t1,  redirectChannels[i].number);
+                    for (let i = legacyViewers.length-1; i >= 0; i--) {
+                        activeChannelService.registerChannelStopped(t1, legacyViewers[i].number);
                     }
                 }
                 oldStop();
@@ -500,8 +682,16 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
             } catch (error) {
                 console.error("Source playback completion could not be saved.");
             }
+            if (!stopped && useContinuity && lineupItem.exactBounds && outcome?.successful !== false &&
+                Number.isFinite(lineupItem.streamDuration)) {
+                continuity.next = t0 + lineupItem.streamDuration;
+            }
             stop();
         });
+        if (lineupItem.exactBounds) {
+            stream.once('error', stop);
+            stream.once('close', stop);
+        }
         res.on("close", () => {
             let t2 = (new Date()).getTime();
             console.log("Played video for: " + (t2 - t1) + " ms");
@@ -540,6 +730,7 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
             res.status(500).send("Channel doesn't exist")
             return
         }
+        if (channel._generatedChannel) return res.status(409).send('Tune to the generated channel directly.');
 
         // Maximum number of streams to concatinate beyond channel starting
         // If someone passes this number then they probably watch too much television
@@ -595,6 +786,7 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
             res.status(500).send("Channel doesn't exist")
             return
         }
+        if (channel._generatedChannel) return res.status(409).send('Tune to the generated channel directly.');
 
         // Maximum number of streams to concatinate beyond channel starting
         // If someone passes this number then they probably watch too much television
@@ -613,10 +805,15 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
             && (ffmpegSettings.normalizeAudioCodec === true)
             && (ffmpegSettings.normalizeResolution === true)
             && (ffmpegSettings.normalizeAudio === true);
+        const hasBreaks = hardBreakSchedule && await mayReachHardBreaks(channel);
+        const useInterludes = transcodingEnabled && !audioOnly && !hasBreaks;
+        if (channel._hardBreaks && isLocal(req)) {
+            exactSessions.set(sessionId, { number: channelNum });
+            if (exactSessions.size > MAX_EXACT_SESSIONS) exactSessions.delete(exactSessions.keys().next().value);
+        }
 
         if (
-               transcodingEnabled
-            && (audioOnly !== true) /* loading screen is pointless in audio mode (also for some reason it makes it fail when codec is aac, and I can't figure out why) */
+               useInterludes
             && (stepNumber == 0)
         ) {
             //loading screen
@@ -626,7 +823,7 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
         if (stepNumber == 0) {
             data += `file 'http://localhost:${process.env.PORT}/stream?channel=${channelNum}&first=1&session=${sessionId}&audioOnly=${audioOnly}'\noption seekable 0\n`
 
-            if (transcodingEnabled && (audioOnly !== true)) {
+            if (useInterludes) {
                 data += `file 'http://localhost:${process.env.PORT}/stream?channel=${channelNum}&between=1&session=${sessionId}&audioOnly=${audioOnly}'\noption seekable 0\n`;
             }
             remaining--;
@@ -634,7 +831,7 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
 
         for (var i = 0; i < remaining; i++) {
             data += `file 'http://localhost:${process.env.PORT}/stream?channel=${channelNum}&session=${sessionId}&audioOnly=${audioOnly}'\noption seekable 0\n`
-            if (transcodingEnabled && (audioOnly !== true) ) {
+            if (useInterludes) {
                 data += `file 'http://localhost:${process.env.PORT}/stream?channel=${channelNum}&between=1&session=${sessionId}&audioOnly=${audioOnly}'\noption seekable 0\n`
             }
         }

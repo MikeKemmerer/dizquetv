@@ -82,11 +82,14 @@ function getCurrentLineupItem(channelId, t1, { exactBoundaries = false } = {}) {
     let recorded = cache[channelId];
     let lineupItem =  JSON.parse( JSON.stringify(recorded.lineupItem) );
     let diff = t1 - recorded.t0;
+    const strict = lineupItem.exactBounds === true;
+    if (strict && diff < 0) return null;
+    const tail = strict || exactBoundaries ? 1 : SLACK;
     let rem = lineupItem.duration - lineupItem.start;
     if (typeof(lineupItem.streamDuration) !== 'undefined') {
         rem = Math.min(rem, lineupItem.streamDuration);
     }
-    if ( (diff <= SLACK) && (diff + SLACK < rem) ) {
+    if (!strict && (diff <= SLACK) && (diff + SLACK < rem)) {
         //closed the stream and opened it again let's not lose seconds for
         //no reason
         let originalT0 = recorded.lineupItem.originalT0;
@@ -102,11 +105,11 @@ function getCurrentLineupItem(channelId, t1, { exactBoundaries = false } = {}) {
     lineupItem.start += diff;
     if (typeof(lineupItem.streamDuration)!=='undefined') {
         lineupItem.streamDuration -= diff;
-        if (lineupItem.streamDuration < (exactBoundaries ? 1 : SLACK)) { //let's not waste time playing some loose seconds
+        if (lineupItem.streamDuration < tail) { //let's not waste time playing some loose seconds
             return null;
         }
     }
-    if(lineupItem.start + (exactBoundaries ? 1 : SLACK) > lineupItem.duration) {
+    if(lineupItem.start + tail > lineupItem.duration) {
         return null;
     }
     return lineupItem;
@@ -120,10 +123,13 @@ function getPlaybackDeadline(channelId) {
 function rawPlaybackDeadline(channelId) {
     const recorded = cache[channelId];
     if (!recorded) return null;
-    const item = recorded.lineupItem;
+    return lineupDeadline(recorded.t0, recorded.lineupItem);
+}
+
+function lineupDeadline(t0, item) {
     const remaining = Math.min(item.duration - item.start,
         item.streamDuration === undefined ? Infinity : item.streamDuration);
-    return Number.isFinite(remaining) && remaining > 0 ? recorded.t0 + remaining : null;
+    return Number.isFinite(remaining) && remaining > 0 ? t0 + remaining : null;
 }
 
 function getPlaybackLease(channelId) {
@@ -133,6 +139,7 @@ function getPlaybackLease(channelId) {
     return JSON.parse(JSON.stringify({ ...longest, entries }));
 }
 function getProgramKey(program) {
+    if (typeof program.generatedClipId === 'string') return `generated|${program.generatedClipId}`;
     let serverKey = "!unknown!";
     if (typeof(program.serverKey) !== 'undefined') {
         if (typeof(program.serverKey) !== 'undefined') {
@@ -153,16 +160,20 @@ function getFillerKey(channelId, fillerId) {
 
 
 
-function recordProgramPlayTime(programPlayTime, channelId, lineupItem, t0) {
+function recordProgramPlayTime(programPlayTime, channelId, lineupItem, t0, preserveCooldown) {
     let remaining;
     if ( typeof(lineupItem.streamDuration) !== 'undefined') {
         remaining = lineupItem.streamDuration;
     } else {
         remaining = lineupItem.duration - lineupItem.start;
     }
-    setProgramLastPlayTime(programPlayTime, channelId, lineupItem, t0 + remaining);
+    const end = t0 + remaining;
+    if (!preserveCooldown || end > getProgramLastPlayTime(programPlayTime, channelId, lineupItem)) {
+        setProgramLastPlayTime(programPlayTime, channelId, lineupItem, end);
+    }
     if (typeof(lineupItem.fillerId) !== 'undefined') {
-        fillerPlayTimeCache[ getFillerKey(channelId, lineupItem.fillerId) ] = t0 + remaining;
+        const key = getFillerKey(channelId, lineupItem.fillerId);
+        fillerPlayTimeCache[key] = preserveCooldown ? Math.max(end, fillerPlayTimeCache[key] ?? 0) : end;
     }
 }
 
@@ -185,14 +196,11 @@ function getFillerLastPlayTime(channelId, fillerId) {
     }
 }
 
-function recordPlayback(programPlayTime, channelId, t0, lineupItem) {
-    recordProgramPlayTime(programPlayTime, channelId, lineupItem, t0);
+function recordPlayback(programPlayTime, channelId, t0, lineupItem, { cacheLineup = true, preserveCooldown = false } = {}) {
+    recordProgramPlayTime(programPlayTime, channelId, lineupItem, t0, preserveCooldown);
     
-    cache[channelId] = {
-        t0: t0,
-        lineupItem: lineupItem,
-    }
-    const deadline = rawPlaybackDeadline(channelId);
+    if (cacheLineup) cache[channelId] = { t0, lineupItem };
+    const deadline = lineupDeadline(t0, lineupItem);
     if (deadline !== null) {
         const leases = playbackLeases[channelId] || new Map();
         for (const [key, lease] of leases) if (lease.deadline <= t0) leases.delete(key);

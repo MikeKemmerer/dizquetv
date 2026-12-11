@@ -70,8 +70,12 @@ class FFMPEG extends events.EventEmitter {
     async spawnConcat(streamUrl) {
         return await this.spawn(streamUrl, undefined, undefined, undefined, true, false, undefined, true)
     }
-    async spawnStream(streamUrl, streamStats, startTime, duration, enableIcon, type) {
-        return await this.spawn(streamUrl, streamStats, startTime, duration, true, enableIcon, type, false);
+    async spawnStream(streamUrl, streamStats, startTime, duration, enableIcon, type, managedClip = false) {
+        if (streamStats.exactBounds && (!this.opts.enableFFMPEGTranscoding ||
+            !Number.isFinite(startTime) || startTime < 0 || !Number.isFinite(duration) || duration <= 0)) {
+            throw new Error('Exact playback intervals require transcoding, an input offset and a finite duration.');
+        }
+        return await this.spawn(streamUrl, streamStats, startTime, duration, true, enableIcon, type, false, managedClip);
     }
     async spawnError(title, subtitle, duration) {
         if (! this.opts.enableFFMPEGTranscoding || this.opts.errorScreen == 'kill') {
@@ -106,7 +110,7 @@ class FFMPEG extends events.EventEmitter {
         };
         return await this.spawn( {errorTitle: 'offline'}, streamStats, undefined, `${duration}ms`, true, false, 'offline', false);
     }
-    async spawn(streamUrl, streamStats, startTime, duration, limitRead, watermark, type, isConcatPlaylist) {
+    async spawn(streamUrl, streamStats, startTime, duration, limitRead, watermark, type, isConcatPlaylist, managedClip) {
 
         let ffmpegArgs = [
              `-threads`, isConcatPlaylist? 1 : this.opts.threads,
@@ -147,6 +151,7 @@ class FFMPEG extends events.EventEmitter {
             let videoFile = -1;
             let overlayFile = -1;
             if ( typeof(streamUrl.errorTitle) === 'undefined') {
+                if (managedClip) ffmpegArgs.push('-protocol_whitelist', 'file', '-f', 'mov');
                 ffmpegArgs.push(`-i`, streamUrl);
                 videoFile = inputFiles++;
                 audioFile = videoFile;
@@ -456,8 +461,9 @@ class FFMPEG extends events.EventEmitter {
             // If no filters have been applied, then the stream will still be
             // [video] , in that case, we do not actually add the video stuff to
             // filter_complex and this allows us to avoid transcoding.
-            var transcodeVideo = (this.opts.normalizeVideoCodec &&  isDifferentVideoCodec( streamStats.videoCodec, this.opts.videoEncoder) );
-            var transcodeAudio = this.audioChannelsSampleRate ||
+            var transcodeVideo = streamStats.exactBounds ||
+                (this.opts.normalizeVideoCodec && isDifferentVideoCodec(streamStats.videoCodec, this.opts.videoEncoder));
+            var transcodeAudio = streamStats.exactBounds || this.audioChannelsSampleRate ||
                 (this.opts.normalizeAudioCodec && isDifferentAudioCodec(streamStats.audioCodec, this.opts.audioEncoder));
             var filterComplex = '';
             if ( (!transcodeVideo) && (currentVideo == '[minsiz]') ) {

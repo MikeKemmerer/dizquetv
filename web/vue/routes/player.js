@@ -1,4 +1,5 @@
 const { h, onMounted, ref } = require('vue')
+const BrowserTv = require('./browser-tv')
 
 const endpointOptions = [
     { id: 'video', description: '/video - Channel mpegts' },
@@ -138,7 +139,8 @@ module.exports = {
                         })
                     ])
                 ]),
-                playButton
+                playButton,
+                h(BrowserTv, { channels: channelOptions.value, selected: selectedChannel, dizquetv: props.dizquetv })
             ])
         }
     }

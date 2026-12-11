@@ -4,7 +4,7 @@ const { SourceGenerations } = require('./source-generations');
 const { SourceBackgroundWorker } = require('./source-background-worker');
 
 class SourceRuntime {
-    constructor({ channelService, onDemandService, resolveConnection, provider, timers }) {
+    constructor({ channelService, onDemandService, resolveConnection, provider, timers, hardBreakSchedule = null }) {
         this.channels = channelService;
         this.ready = channelService.recovery.ready;
         this.accepting = true;
@@ -13,6 +13,7 @@ class SourceRuntime {
         this.pending = new Set();
         this.startWork = null;
         this.stopWork = null;
+        this.hardBreakSchedule = hardBreakSchedule;
         this.followedSources = new FollowedSources({
             channelService, resolveConnection, provider, now: () => channelService.recovery.now(),
         });
@@ -27,7 +28,7 @@ class SourceRuntime {
             }
         }
         this.worker = new SourceBackgroundWorker({
-            channelService, followedSources: this.followedSources, generations: this.generations, timers,
+            channelService, followedSources: this.followedSources, generations: this.generations, timers, hardBreakSchedule,
         });
     }
 
@@ -55,13 +56,19 @@ class SourceRuntime {
             code: 'SOURCE_RUNTIME_STOPPING',
         }));
         if (!this.startWork) {
-            this.startWork = this.ready.then(() => {
+            this.startWork = this.ready.then(async () => {
                 if (!this.accepting) return false;
+                if (this.hardBreakSchedule) {
+                    this.worker.claim();
+                    await this.hardBreakSchedule.recoverAtStartup(this.channels.recovery.now(), () => this.accepting);
+                    if (!this.accepting) return false;
+                }
                 this.worker.start();
                 this.started = true;
                 return true;
             }).catch(error => {
                 this.accepting = false;
+                this.worker.release();
                 throw error;
             });
         }

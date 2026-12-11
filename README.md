@@ -533,6 +533,66 @@ disappear after a restart or eviction. A channel can show no decision until
 a stream needs a fresh filler selection; reusing a cached lineup does not
 create a new decision.
 
+### Generated filler clips
+
+Open **Filler Lists → Generated clips** to render a reusable 2–30 second MP4.
+Use a preset or upload a PNG, JPEG or WebP background. The soundtrack can use
+up to eight trimmed selections from uploaded files or a saved, authorized
+Plex connection. When audio runs short, add another track, loop the sequence
+or leave the rest silent. Watch the completed clip before attaching it to a
+filler list. Unlinking does not remove the generated file.
+
+Uploads and Plex downloads are limited to 8 MiB each; soundtrack inputs are
+limited to three minutes each. Staged inputs expire after an hour unless a job
+still needs them. Keep a draft's source files if you want to resume editing
+after a server restart. One render can run at a time, with four more waiting.
+The configured FFmpeg needs `libx264`, AAC and `drawtext` support. Output is
+limited to 32 MiB per clip and 512 MiB for the library; ready clips are not
+automatically deleted. Interrupted jobs are marked failed on startup rather
+than replayed.
+
+### Scheduled filler breaks
+
+On the channel editor's **Flex** tab, enable breaks at local wall-clock times
+or after a duration of playable content. Each break uses complete eligible
+clips that fit; the channel's fallback screen fills any remaining time.
+Triggers that occur during an active break or were missed while offline are not
+replayed. An idle on-demand channel pauses both the break and the interrupted
+program. Break playback requires FFmpeg transcoding and a seekable Plex source;
+it does not override force direct play.
+
+### Generated channels
+
+On the channel editor's **EPG** tab, replace the broadcast temporarily with
+scrolling listings, rotating US weather from Weather.gov, or music from an
+authorized linked Plex profile's playlist. The guide and weather modes can
+also use Plex background music without restarting it on visual updates.
+Music channels can show album artwork, a waveform or a black screen. Switching
+back to saved programming restores the existing lineup.
+
+Tune generated channels directly through the normal video feed or Browser TV.
+They require FFmpeg with `libx264` and `drawtext`. Audio-only, segmented M3U8
+and programming redirects into a generated channel are not supported. Two
+generated channels can run at once, with up to 12 viewers sharing each
+renderer. Weather shows freshness and provider failures; unavailable audio
+falls back to silence. Sports is disabled until a supported, authorized data
+source is available.
+
+### Browser TV and media checks
+
+Choose **Watch in browser** on the Player page to use TV mode in a browser
+that supports Media Source Extensions and H.264/AAC. The server allows two
+simultaneous browser conversions. Volume, picture fit and shortcut settings
+are local to the browser; burned-in subtitles cannot be turned off here.
+External player endpoints continue to work independently.
+
+**Check media** on Channels checks a page of saved entries and reports
+metadata availability, duration differences, broken redirects and existing
+full English subtitles. Metadata availability does not prove that the media
+file can play. This check neither downloads subtitles nor changes Plex's
+subtitle selection. Genre suggestions in the Plex Library are staged in
+Selected Items and do not change the channel until you choose Done and save.
+
 ### Standalone archives
 
 The archive contains application source, built web assets, production

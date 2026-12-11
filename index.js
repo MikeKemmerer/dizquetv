@@ -34,6 +34,13 @@ const ProgrammingService = require("./src/services/programming-service");
 const ActiveChannelService = require('./src/services/active-channel-service')
 const ProgramPlayTimeDB = require('./src/dao/program-play-time-db')
 const FfmpegSettingsService = require('./src/services/ffmpeg-settings-service')
+const { FillerGenerator } = require('./src/services/filler-generator');
+const fillerGeneratorRouter = require('./src/services/filler-generator-api');
+const { HardBreakSchedule } = require('./src/services/hard-break-schedule');
+const { GeneratedChannels } = require('./src/services/generated-channel');
+const { generatedMusic } = require('./src/services/generated-music');
+const { weatherForecast } = require('./src/services/weather-forecast');
+const { browserTv } = require('./src/services/browser-tv');
 
 const onShutdown = require("node-graceful-shutdown").onShutdown;
 
@@ -126,13 +133,25 @@ fileCache = new FileCacheService( path.join(process.env.DATABASE, 'cache') );
 cacheImageService = new CacheImageService(db, fileCache);
 m3uService = new M3uService(fileCache, channelService)
 
-onDemandService = new OnDemandService(channelService);
+const hardBreakSchedule = new HardBreakSchedule(channelService, programPlayTimeDB);
+onDemandService = new OnDemandService(channelService, hardBreakSchedule);
 const plexServerDB = new PlexServerDB(channelService, fillerDB, customShowDB, db);
+const fillerGenerator = new FillerGenerator({
+    root: process.env.DATABASE,
+    font: path.join(__dirname, 'resources', 'font.ttf'),
+    binary: () => db['ffmpeg-settings'].find()[0].ffmpegPath,
+});
+const browserPlayer = browserTv({
+    getChannel: number => channelService.getChannel(number),
+    binary: () => db['ffmpeg-settings'].find()[0].ffmpegPath,
+    port: () => Number(process.env.PORT),
+});
 const sourceRuntime = new SourceRuntime({
     channelService, onDemandService, resolveConnection: id => plexServerDB.getSourceConnection(id),
+    hardBreakSchedule,
 });
 const sourceServices = { followedSources: sourceRuntime.followedSources,
-    generations: sourceRuntime.generations, plexServerDB };
+    generations: sourceRuntime.generations, plexServerDB, hardBreakSchedule };
 programmingService = new ProgrammingService(onDemandService, sourceRuntime.generations);
 activeChannelService = new ActiveChannelService(onDemandService, channelService);
 
@@ -141,7 +160,19 @@ eventService = new EventService();
 configureServerI18n(i18next);
 
 
-const guideService = new TVGuideService(xmltv, db, cacheImageService, null, i18next);
+const guideService = new TVGuideService(xmltv, db, cacheImageService, null, i18next, { hardBreaks: true });
+const generatedChannels = new GeneratedChannels({
+    binary: () => db['ffmpeg-settings'].find()[0].ffmpegPath,
+    font: path.join(__dirname, 'resources', 'font.ttf'),
+    guide: now => guideService.getNowNext(now),
+    forecast: weatherForecast(),
+    music: generatedMusic(plexServerDB),
+});
+sourceServices.generatedChannels = generatedChannels;
+channelService.on('channel-update', ({ channelNumber, channel }) => {
+    const job = generatedChannels.active.get(Number(channelNumber));
+    if (job && job.revision !== channel?._revision) generatedChannels.stop(job);
+});
 
 
 let xmltvInterval = {
@@ -252,8 +283,6 @@ app.use(
     i18nextMiddleware.handle(i18next, {})
 );
 
-app.use(bodyParser.json({limit: '50mb'}))
-
 app.get('/version.js', (req, res) => {
     res.writeHead(200, {
         'Content-Type': 'application/javascript'
@@ -290,12 +319,16 @@ app.use((req, res, next) => {
     }
     next();
 });
+app.use('/api/filler-generator', fillerGeneratorRouter({ generator: fillerGenerator, plexServerDB, fillerDB }));
+app.use('/api/browser-tv', browserPlayer.router);
+app.use(bodyParser.json({limit: '50mb'}))
 app.use(api.router(db, channelService, fillerDB, customShowDB, xmltvInterval, guideService, m3uService, eventService, ffmpegSettingsService, sourceServices))
 app.use('/api/cache/images', cacheImageService.apiRouters())
 app.use('/' + fontAwesome, express.static(path.join(process.env.DATABASE, fontAwesome)))
 app.use('/' + bootstrap, express.static(path.join(process.env.DATABASE, bootstrap)))
 
-app.use(video.router( channelService, fillerDB, db, programmingService, activeChannelService, programPlayTimeDB  ))
+app.use(video.router( channelService, fillerDB, db, programmingService, activeChannelService, programPlayTimeDB,
+    hardBreakSchedule, generatedChannels ))
 app.use(hdhr.router)
 let hdhrStart = null
 let shuttingDown = false
@@ -423,6 +456,8 @@ onShutdown("source-runtime", [], async() => {
     shuttingDown = true;
     await sourceRuntime.stop();
 });
+onShutdown("filler-generator", [], () => fillerGenerator.stop());
+onShutdown("generated-channels", [], () => generatedChannels.shutdown());
 onShutdown("xmltv-writer" , ["source-runtime", "active-channels"],  async() => {
     if (xmltvInterval.interval !== null) clearInterval(xmltvInterval.interval);
     await xmltv.shutdown();
@@ -432,6 +467,7 @@ onShutdown("active-channels", ["source-runtime"], async() => {
 } );
 
 onShutdown("video", [], async() => {
+    browserPlayer.stop();
     await video.shutdown();
 } );
 onShutdown("hdhr", [], async() => {

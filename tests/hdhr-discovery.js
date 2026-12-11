@@ -132,8 +132,9 @@ function loadIndex(autoDiscovery, ssdp, source = {}) {
     const handlers = {};
     const dependencies = {};
     const errors = [];
-    const exits = [], middleware = [];
+    const exits = [], middleware = [], mediaStops = [];
     let listen, runtime, runtimeInputs, apiArgs, programming, programmingArgs, videoArgs;
+    let fillerGenerator, fillerRouteInputs, browserPlayerInputs;
     const app = {use(...args) { middleware.push(...args); }, get() {}, listen(port, callback) { listen = callback; }};
     const expressMock = Object.assign(() => app, {static: () => () => {}});
     const services = class {
@@ -178,7 +179,24 @@ function loadIndex(autoDiscovery, ssdp, source = {}) {
             constructor(...args) { programming = this; programmingArgs = args; }
         },
         './src/database-migration': {initDB() {}},
-        './src/video': {router: (...args) => { videoArgs = args; return () => {}; }, shutdown: async () => {}},
+        './src/services/hard-break-schedule': { HardBreakSchedule: class {} },
+        './src/services/generated-channel': { GeneratedChannels: class {
+            constructor() { this.active = new Map(); }
+            shutdown() {}
+        } },
+        './src/services/weather-forecast': { weatherForecast: () => ({}) },
+        './src/services/generated-music': { generatedMusic: () => ({}) },
+        './src/services/filler-generator': {FillerGenerator: class {
+            constructor() { fillerGenerator = this; }
+            async stop() { mediaStops.push('filler'); }
+        }},
+        './src/services/filler-generator-api': inputs => { fillerRouteInputs = inputs; return () => {}; },
+        './src/services/browser-tv': {browserTv: inputs => {
+            browserPlayerInputs = inputs;
+            return { router: () => {}, stop: () => mediaStops.push('browser') };
+        }},
+        './src/video': {router: (...args) => { videoArgs = args; return () => {}; },
+            shutdown: async () => { mediaStops.push('video'); }},
         './src/hdhr': () => ({router: () => {}, ssdp}),
         './src/xmltv': {shutdown: async () => {}},
         './src/constants': {VERSION_NAME: 'test'},
@@ -194,6 +212,7 @@ function loadIndex(autoDiscovery, ssdp, source = {}) {
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../index.js'), 'utf8'), context, {filename: 'index.js'});
     return {listen: () => listen(), shutdown: handlers.hdhr, errors, exits,
         runtime, runtimeInputs, apiArgs, programming, programmingArgs, videoArgs, handlers, dependencies,
+        fillerGenerator, fillerRouteInputs, browserPlayerInputs, mediaStops, middleware,
         admission: middleware.find(value => typeof value === 'function' && value.length === 3)};
 }
 
@@ -263,6 +282,14 @@ async function sourceLifecycle() {
     assert.strictEqual(app.videoArgs[3], app.programming);
     assert.strictEqual(app.apiArgs[9].plexServerDB.getSourceConnection('saved-profile')._id, 'saved-profile');
     assert.strictEqual(app.runtimeInputs.resolveConnection('saved-profile')._id, 'saved-profile');
+    assert.strictEqual(app.fillerRouteInputs.generator, app.fillerGenerator);
+    assert.strictEqual(app.fillerRouteInputs.plexServerDB, app.apiArgs[9].plexServerDB);
+    assert.strictEqual(app.browserPlayerInputs.port(), 8123);
+    assert.ok(app.middleware.includes('/api/filler-generator'));
+    assert.ok(app.middleware.includes('/api/browser-tv'));
+    await app.handlers['filler-generator']();
+    await app.handlers.video();
+    assert.deepStrictEqual(app.mediaStops, ['filler', 'browser', 'video']);
     const response = { headers: {}, status(code) { this.code = code; return this; },
         set(value) { Object.assign(this.headers, value); return this; }, json(value) { this.value = value; } };
     let admitted = 0;

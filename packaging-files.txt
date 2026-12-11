@@ -28,6 +28,7 @@ src/ffmpeg.js
 src/ffmpegText.js
 src/hdhr.js
 src/helperFuncs.js
+src/local-filler-player.js
 src/offline-player.js
 src/plex-player.js
 src/plex.js
@@ -54,6 +55,16 @@ src/services/safe-upload-name.js
 src/services/show-orderers.js
 src/services/source-airing-clock.js
 src/services/source-api.js
+src/services/filler-generator-api.js
+src/services/browser-tv.js
+src/services/hard-break-timeline.js
+src/services/hard-break-schedule.js
+src/services/generated-channel.js
+src/services/generated-music.js
+src/services/weather-forecast.js
+src/services/media-diagnostics.js
+src/services/filler-generator.js
+src/services/filler-render.js
 src/services/source-background-worker.js
 src/services/source-generations.js
 src/services/source-recipe-planner.js
@@ -87,10 +98,13 @@ web/vue/channel/draft-store.js
 web/vue/channel/edit-dialog.js
 web/vue/channel/edit-history.js
 web/vue/channel/filler-decision.js
+web/vue/channel/hard-break-settings.js
+web/vue/channel/generated-settings.js
 web/vue/channel/index.js
 web/vue/channel/source-editor.js
 web/vue/channels/index.js
 web/vue/collections/collection-route.js
+web/vue/collections/filler-generator.js
 web/vue/collections/index.js
 web/vue/guide/index.js
 web/vue/notifications/index.js
@@ -98,6 +112,7 @@ web/vue/plex-library/index.js
 web/vue/routes/index.js
 web/vue/routes/library.js
 web/vue/routes/player.js
+web/vue/routes/browser-tv.js
 web/vue/schedules/index.js
 web/vue/schedules/random-slots-schedule-editor.js
 web/vue/schedules/random-template.js

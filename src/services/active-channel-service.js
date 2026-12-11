@@ -25,6 +25,7 @@ class ActiveChannelService
         let fun = async() => {
             try {
                 let numbers = await this.channelService.getAllChannelNumbers();
+                if (this.closing) return;
                 numbers.forEach( (number) => {
                     this.ensure(this.timeNoDelta, number);
                 } );
@@ -37,12 +38,18 @@ class ActiveChannelService
     }
 
     async shutdown() {
+        this.closing = true;
+        clearTimeout(this.handle);
         try {
-            let t = new Date().getTime() - constants.FORGETFULNESS_BUFFER;
+            const now = Date.now();
+            const t = now - constants.FORGETFULNESS_BUFFER;
             for (const [channelNumber, value] of Object.entries(this.cache)) {
                 console.log("Forcefully registering channel " + channelNumber + " as stopped...");
                 delete this.cache[ channelNumber ];
-                await this.onDemandService.registerChannelStopped( channelNumber, t , true);
+                await this.onDemandService.registerChannelStopped(channelNumber, t, true, {
+                    checkpointOnly: !value.opened,
+                    exactStopTime: value.active ? now : value.stopTime,
+                });
             }
         } catch (err) {
             console.error("Unexpected error when shutting down active channels service.", err);
@@ -58,8 +65,10 @@ class ActiveChannelService
             let delta = t - value.lastUpdate;
             if ( (delta >= constants.MAX_CHANNEL_IDLE) ||  (value.lastUpdate <= this.timeNoDelta) ) {
                 console.log("Channel : " + channelNumber + " is not playing...");
-                onDemandService.registerChannelStopped(channelNumber, value.stopTime);
                 delete this.cache[channelNumber];
+                return this.onDemandService.registerChannelStopped(channelNumber, value.stopTime, false, {
+                    checkpointOnly: !value.opened,
+                });
             }
         }
     }
@@ -77,24 +86,27 @@ class ActiveChannelService
         } catch (err) {
             console.error("There was an error in active channel timer loop", err);
         } finally {
-            this.setupTimer();
+            if (!this.closing) this.setupTimer();
         }
 
     }
 
 
     registerChannelActive(t, channelNumber) {
+        if (this.closing) return;
         this.ensure(t, channelNumber);
         if (this.cache[channelNumber].active === 0) {
             console.log("Channel is being played: " + channelNumber );
         }
         this.cache[channelNumber].active++;
+        this.cache[channelNumber].opened = true;
         //console.log(channelNumber + " ++active=" + this.cache[channelNumber].active );
         this.cache[channelNumber].stopTime = 0;
         this.cache[channelNumber].lastUpdate =  new Date().getTime();
     }
 
     registerChannelStopped(t, channelNumber) {
+        if (this.closing) return;
         this.ensure(t, channelNumber);
         if (this.cache[channelNumber].active === 1) {
             console.log("Register that channel is no longer being played: " + channelNumber );
@@ -123,6 +135,7 @@ class ActiveChannelService
     }
 
     peekChannel(t, channelNumber) {
+        if (this.closing) return;
         this.ensure(t, channelNumber);
     }
 

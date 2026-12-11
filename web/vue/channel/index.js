@@ -5,6 +5,8 @@ const { openDraftStore, decodeDraft } = require('./draft-store')
 const EditDialog = require('./edit-dialog')
 const { SourceEditor, draftForChannel, stageFollow, editsForDraft } = require('./source-editor')
 const FillerDecision = require('./filler-decision')
+const HardBreakSettings = require('./hard-break-settings')
+const GeneratedSettings = require('./generated-settings')
 
 const MAX_CHANNEL_NUMBER = 9999
 const MAX_PROGRAMS = 50000
@@ -1811,10 +1813,22 @@ module.exports = {
                 props.editorContext?.id && !props.editorContext.recoveryId && props.dizquetv.getFillerDecision
                     ? h(FillerDecision, { number: originalNumber.value, identity: props.editorContext, dizquetv: props.dizquetv })
                     : null,
+                props.editorContext?.id && !props.editorContext.recoveryId && props.dizquetv.saveHardBreaks
+                    ? h(HardBreakSettings, { number: originalNumber.value, identity: props.editorContext, dizquetv: props.dizquetv,
+                        onSaved: (revision, previous) => {
+                            if (props.editorContext.revision === previous) props.editorContext.revision = revision
+                        } })
+                    : null,
             ])
         }
         function epgTab() {
             return h('div', { class: 'modal-body' }, [
+                props.editorContext?.id && !props.editorContext.recoveryId && props.dizquetv.saveGeneratedChannel
+                    ? h(GeneratedSettings, { number: originalNumber.value, identity: props.editorContext, dizquetv: props.dizquetv,
+                        onSaved: (revision, previous) => {
+                            if (props.editorContext.revision === previous) props.editorContext.revision = revision
+                        } })
+                    : null,
                 check('Stealth Mode', channel.stealth, value => { channel.stealth = value }),
                 input('Placeholder program title:', channel.guideFlexPlaceholder, value => { channel.guideFlexPlaceholder = value }),
                 input('Minimum program duration to appear in the TV guide (seconds):',

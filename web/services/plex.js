@@ -170,12 +170,14 @@ function createClient({ request: $http, browserWindow: $window, startInterval, c
                 return streams
             })
         },
-        getNested: async (server, lib, includeCollections, errors) => {
+        getNested: async (server, lib, includeCollections, errors, pageSize) => {
             var client = new Plex(server)
             const key = lib.key
-            const res = await client.Get(key)
+            const res = await client.Get(key, pageSize ? {
+                'X-Plex-Container-Start': '0', 'X-Plex-Container-Size': String(pageSize),
+            } : undefined)
 
-            const size = (typeof(res.Metadata) !== 'undefined') ? res.Metadata.length : 0;
+            const size = Math.min(pageSize || Infinity, res.Metadata?.length || 0);
             var nested = []
             if (typeof (lib.genres) !== 'undefined') {
                 nested = Array.from(lib.genres)
