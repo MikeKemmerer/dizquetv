@@ -536,18 +536,34 @@ class TVGuideService extends events.EventEmitter
         const result = { sampledAt: now, updatedAt: this.lastUpdate || null, channels: {} };
         for (const [number, channel] of Object.entries(this.cached || {})) {
             const programs = channel.programs;
-            let lo = 0, hi = programs.length;
-            while (lo < hi) {
-                const mid = Math.floor((lo + hi) / 2);
-                if (Date.parse(programs[mid].stop) <= now) lo = mid + 1;
-                else hi = mid;
-            }
+            const lo = firstProgramAfter(programs, now);
             const current = programs[lo];
             const shape = program => program ? { title: program.title, start: program.start, stop: program.stop } : null;
             const airing = current && Date.parse(current.start) <= now;
             result.channels[number] = { now: airing ? shape(current) : null, next: shape(programs[lo + Number(!!airing)]) };
         }
         return result;
+    }
+
+    getBroadcastGuide({ start, end, step, limit }) {
+        const numbers = Object.keys(this.cached || {}).sort((a, b) => Number(a) - Number(b));
+        const offset = numbers.length > limit ? step % numbers.length : 0;
+        const rows = [];
+        for (let i = 0; i < Math.min(limit, numbers.length); i++) {
+            const number = numbers[(offset + i) % numbers.length];
+            const { channel, programs } = this.cached[number];
+            const listings = [];
+            let j = firstProgramAfter(programs, start);
+            for (; j < programs.length && listings.length < 32; j++) {
+                const program = programs[j];
+                const from = Date.parse(program.start);
+                if (from >= end) break;
+                listings.push({ title: program.title, start: from, stop: Date.parse(program.stop) });
+            }
+            rows.push({ number, name: channel.name, programs: listings,
+                truncated: j < programs.length && Date.parse(programs[j].start) < end });
+        }
+        return { updatedAt: this.lastUpdate || null, rows };
     }
 
     async getChannelLineup(channelNumber, dateFrom, dateTo) {
@@ -587,6 +603,16 @@ class TVGuideService extends events.EventEmitter
         return result;
     }
     
+}
+
+function firstProgramAfter(programs, instant) {
+    let lo = 0, hi = programs.length;
+    while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (Date.parse(programs[mid].stop) <= instant) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
 }
 
 

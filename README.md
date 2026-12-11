@@ -571,6 +571,10 @@ block. For an existing channel, use **Generated TV → Source** to choose
 scrolling listings, rotating US weather from Weather.gov, or music from an
 authorized linked Plex profile's playlist. The guide and weather modes can
 also use Plex background music without restarting it on visual updates.
+The Guide channel shows the same cached listings as the web guide in a
+90-minute grid with half-hour headers, a clock in the server's local time,
+and airtime-sized program blocks. The station list advances one row at a
+time when there are more than eight stations.
 Music channels can show album artwork, a waveform or a black screen. Switching
 back to saved programming restores the existing lineup. Use **Save channel source**
 to apply the choice without changing the saved lineup.
