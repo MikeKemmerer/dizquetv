@@ -3,6 +3,8 @@ const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { Readable } = require('node:stream');
 const path = require('node:path');
+const express = require('express');
+const { router } = require('../src/video');
 const { GeneratedChannels, configureGenerated, guideBoard, weatherBoard } = require('../src/services/generated-channel');
 
 async function run() {
@@ -40,14 +42,16 @@ async function run() {
     });
     const configs = [{ type: 'guide' }, { type: 'weather', locations, music: {} },
         { type: 'music', visual: 'waveform', music: {} }, { type: 'music', visual: 'artwork', music: {} }];
-    const server = http.createServer((req, res) => {
-        res.status = status => { res.statusCode = status; return { send: text => res.end(text) }; };
-        const index = Number(req.url.slice(1));
-        generated.serve({ number: index, _revision: 'fixture', name: `Channel ${index}`, _generatedChannel: configs[index] }, res);
-    });
+    const app = express();
+    const channels = { getChannel: async number => configs[number] ?
+        { number, _revision: 'fixture', name: `Channel ${number}`, _generatedChannel: configs[number] } : null };
+    app.use(router(channels, {}, { 'ffmpeg-settings': { find: () => [{ enableFFMPEGTranscoding: true }] } },
+        {}, {}, {}, null, generated));
+    const server = http.createServer(app);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    const watch = number => new Promise((resolve, reject) => {
-        const decoder = spawn(binary, ['-hide_banner', '-loglevel', 'error', '-i', `http://127.0.0.1:${server.address().port}/${number}`,
+    const url = `http://127.0.0.1:${server.address().port}`;
+    const watch = (number, route = '/video') => new Promise((resolve, reject) => {
+        const decoder = spawn(binary, ['-hide_banner', '-loglevel', 'error', '-i', `${url}${route}?channel=${number}`,
             '-map', '0:v', '-map', '0:a', '-t', '3', '-f', 'null', '-'],
         { stdio: ['ignore', 'ignore', 'pipe'], signal: AbortSignal.timeout(25000) });
         let error = '';
@@ -56,18 +60,29 @@ async function run() {
         decoder.once('close', code => code === 0 ? resolve() : reject(new Error(`Decoder exited ${code}: ${error}`)));
     });
     try {
-        await Promise.all([watch(0), watch(0), watch(1)]);
+        assert.equal((await fetch(`${url}/radio?channel=0`)).status, 503);
+        assert.equal((await fetch(`${url}/m3u8?channel=0`)).status, 409);
+        await Promise.all([watch(0), watch(0, '/stream'), watch(1)]);
         assert.equal(encoders, 2, 'The same channel launched an encoder for each client');
         for (let i = 0; generated.active.size && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 20));
         assert.equal(generated.active.size, 0, 'Encoders were left running after their last client disconnected');
         const decoded = tracks;
         await Promise.all([watch(2), watch(3)]);
         assert(tracks >= decoded + 4, 'Playback never continued into the next audio track');
-        console.log('Shared generated guide, weather, and looping music decoded successfully.');
     } finally {
-        await generated.shutdown();
-        await new Promise(resolve => server.close(resolve));
+        const deadline = setTimeout(() => {
+            console.error('Generated channel shutdown did not drain');
+            process.exit(1);
+        }, 5000);
+        try {
+            await generated.shutdown();
+            await new Promise(resolve => {
+                server.close(resolve);
+                server.closeAllConnections();
+            });
+        } finally { clearTimeout(deadline); }
     }
+    console.log('Shared generated guide, weather, and looping music decoded and drained successfully.');
 }
 
 function tone() {

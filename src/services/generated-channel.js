@@ -129,7 +129,12 @@ class GeneratedChannels {
                 ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', '3']),
             '-vn', '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', '-f', 's16le', 'pipe:1'],
         { windowsHide: true, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'ignore'] });
-        const cancel = () => { input?.destroy(); decoder.kill(); };
+        const cancel = () => {
+            input?.destroy();
+            decoder.stdout.unpipe(job.encoder.stdin);
+            decoder.stdout.destroy();
+            decoder.kill();
+        };
         signal.addEventListener('abort', cancel, { once: true });
         const check = input ? setInterval(() => {
             try { this.music.check(job.definition.music); } catch { cancel(); }
@@ -259,6 +264,7 @@ class GeneratedChannels {
         if (job.stopped) return;
         job.stopped = true;
         job.abort.abort();
+        job.encoder?.stdin?.destroy();
         job.encoder?.kill();
         for (const viewer of job.viewers) viewer.end();
         job.viewers.clear();
