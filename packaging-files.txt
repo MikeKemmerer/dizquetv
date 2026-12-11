@@ -60,6 +60,7 @@ src/services/browser-tv.js
 src/services/hard-break-timeline.js
 src/services/hard-break-schedule.js
 src/services/generated-channel.js
+src/services/generated-guide.js
 src/services/generated-music.js
 src/services/weather-forecast.js
 src/services/media-diagnostics.js

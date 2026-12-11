@@ -6,12 +6,43 @@ const path = require('node:path');
 const express = require('express');
 const { router } = require('../src/video');
 const { browserTv } = require('../src/services/browser-tv');
-const { GeneratedChannels, configureGenerated, guideBoard, weatherBoard } = require('../src/services/generated-channel');
+const { GeneratedChannels, configureGenerated, weatherBoard } = require('../src/services/generated-channel');
+const { guideCells, guideBoard, guideWindow } = require('../src/services/generated-guide');
+const TVGuideService = require('../src/services/tv-guide-service');
 
 async function run() {
-    const now = Date.parse('2026-01-01T00:00:00Z');
-    const fixture = { updatedAt: now, channels: { 5: { now: { title: 'Moon Test' }, next: { title: 'Lab Notes' } } } };
-    assert.match(guideBoard(fixture, 'Guide', now).body, /Moon Test.*Lab Notes/);
+    const now = new Date(2026, 0, 1, 18, 15).getTime();
+    const window = guideWindow(now, 0);
+    const minute = 60000;
+    assert.equal(window.start, now - 15 * minute);
+    assert.equal(window.end, now + 75 * minute);
+    const guide = new TVGuideService();
+    assert.deepEqual(guide.getBroadcastGuide(window), { rows: [], updatedAt: null });
+    const listings = [
+        ['Expired', -45, -35], ['Moon Test', -25, 0], ['Lab Notes', 5, 35],
+        ['Field Report', 35, 90], ['Outside window', 90, 120],
+    ].map(([title, start, stop]) => ({
+        title, start: new Date(now + start * minute).toISOString(), stop: new Date(now + stop * minute).toISOString(),
+    }));
+    guide.cached = Object.fromEntries(Array.from({ length: 42 }, (_, i) => [
+        i + 1, { channel: { name: i === 0 ? 'Lunar' : 'Studio' }, programs: listings },
+    ]));
+    guide.lastUpdate = now - minute;
+    const snapshot = guide.getBroadcastGuide(window);
+    assert.deepEqual(snapshot.rows.map(row => row.number), ['1', '2', '3', '4', '5', '6', '7', '8']);
+    assert.deepEqual(guide.getBroadcastGuide({ ...window, step: 40 }).rows.map(row => row.number),
+        ['41', '42', '1', '2', '3', '4', '5', '6']);
+    assert.deepEqual(guideCells(snapshot.rows[0].programs, window.start, window.end).map(cell =>
+        [cell.title, (cell.to - cell.from) / minute, !!cell.earlier, !!cell.later]), [
+        ['Moon Test', 15, true, false], ['No listing', 5, false, false],
+        ['Lab Notes', 30, false, false], ['Field Report', 40, false, true],
+    ]);
+    const boardGrid = guideBoard(snapshot, 'Guide', now - minute, window);
+    assert.match(boardGrid.filters.join(','), /drawbox=x=224:y=144:w=166:h=62:color=0x31557e/);
+    assert(boardGrid.labels.some(({ contents }) => contents === 'Lab Notes'));
+    assert(guideBoard({}, 'Guide', now, window).labels.some(({ contents }) => contents === 'No guide listings available'));
+    assert(guideBoard({ ...snapshot, updatedAt: now - 31 * minute }, 'Guide', now, window)
+        .labels.some(({ contents }) => contents.startsWith('Stale guide:')));
     const locations = [{ name: 'North', latitude: 40, longitude: -75 }, { name: 'South', latitude: 35, longitude: -80 }];
     const forecast = async latitude => ({ state: 'stale', updatedAt: now,
         periods: [{ name: 'Tonight', temperature: latitude, unit: 'F', summary: 'Cloudy' }] });
@@ -30,7 +61,8 @@ async function run() {
     const audio = tone();
     let encoders = 0, tracks = 0;
     const generated = new GeneratedChannels({
-        binary: () => binary, font: path.join(__dirname, '../resources/font.ttf'), guide: () => fixture,
+        binary: () => binary, font: path.join(__dirname, '../resources/font.ttf'), now: () => now,
+        guide: request => guide.getBroadcastGuide(request),
         forecast, music: {
             tracks: async () => [{ bytes: audio.length, duration: 2000, title: 'Synthetic tone', artist: 'Fixture' }],
             open: async () => { tracks++; return Readable.from([audio]); }, check() {},
@@ -41,7 +73,7 @@ async function run() {
             return spawn(command, args, options);
         },
     });
-    const configs = [null, { type: 'guide' }, { type: 'weather', locations, music: {} },
+    const configs = [null, { type: 'guide', music: {} }, { type: 'weather', locations, music: {} },
         { type: 'music', visual: 'waveform', music: {} }, { type: 'music', visual: 'artwork', music: {} }];
     const app = express();
     const channels = { getChannel: async number => configs[number] ?
@@ -53,20 +85,26 @@ async function run() {
     app.use('/api/browser-tv', browser.router);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const url = `http://127.0.0.1:${server.address().port}`;
-    const watch = (number, route = '/video') => new Promise((resolve, reject) => {
+    const watch = (number, route = '/video', rotation = false) => new Promise((resolve, reject) => {
         const input = route === '/api/browser-tv' ? `${url}${route}/${number}` : `${url}${route}?channel=${number}`;
         const decoder = spawn(binary, ['-hide_banner', '-loglevel', 'error', '-i', input,
-            '-map', '0:v', '-map', '0:a', '-t', '3', '-f', 'null', '-'],
-        { stdio: ['ignore', 'ignore', 'pipe'], signal: AbortSignal.timeout(25000) });
+            '-map', '0:v', '-map', '0:a', '-t', rotation ? '10' : '3',
+            ...(rotation ? ['-vf', 'crop=128:42:56:152,fps=2', '-threads:v', '1', '-f', 'framemd5'] : ['-f', 'null']), '-'],
+        { stdio: ['ignore', rotation ? 'pipe' : 'ignore', 'pipe'], signal: AbortSignal.timeout(25000) });
         let error = '';
+        let output = '';
+        decoder.stdout?.on('data', chunk => { output += chunk; });
         decoder.stderr.on('data', chunk => { error = (error + chunk).slice(-2000); });
         decoder.once('error', reject);
-        decoder.once('close', code => code === 0 ? resolve() : reject(new Error(`Decoder exited ${code}: ${error}`)));
+        decoder.once('close', code => code === 0 ? resolve(output) : reject(new Error(`Decoder exited ${code}: ${error}`)));
     });
     try {
         assert.equal((await fetch(`${url}/radio?channel=1`)).status, 503);
         assert.equal((await fetch(`${url}/m3u8?channel=1`)).status, 409);
-        await Promise.all([watch(1), watch(1, '/stream'), watch(2)]);
+        const [frames] = await Promise.all([watch(1, '/video', true), watch(1, '/stream'), watch(2)]);
+        const hashes = frames.split('\n').filter(line => /^0,/.test(line)).map(line => line.split(',').at(-1).trim());
+        assert(hashes.length >= 18, 'The rotated guide did not decode through the refresh');
+        assert.notEqual(hashes[0], hashes.at(-1), 'The top station did not change on the ongoing stream');
         assert.equal(encoders, 2, 'The same channel launched an encoder for each client');
         for (let i = 0; generated.active.size && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 20));
         assert.equal(generated.active.size, 0, 'Encoders were left running after their last client disconnected');

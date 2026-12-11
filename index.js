@@ -164,7 +164,7 @@ const guideService = new TVGuideService(xmltv, db, cacheImageService, null, i18n
 const generatedChannels = new GeneratedChannels({
     binary: () => db['ffmpeg-settings'].find()[0].ffmpegPath,
     font: path.join(__dirname, 'resources', 'font.ttf'),
-    guide: now => guideService.getNowNext(now),
+    guide: window => guideService.getBroadcastGuide(window),
     forecast: weatherForecast(),
     music: generatedMusic(plexServerDB),
 });

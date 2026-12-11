@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { Transform, pipeline } = require('node:stream');
+const { GUIDE_REFRESH, guideWindow, guideBoard, renderGuide } = require('./generated-guide');
 const ART_SIZE = 384;
 const DEFAULT_ART = Buffer.concat([Buffer.from(`P6\n${ART_SIZE} ${ART_SIZE}\n255\n`),
     Buffer.alloc(ART_SIZE * ART_SIZE * 3, 35)]);
@@ -28,15 +29,6 @@ async function configureGenerated(value, music) {
             Math.abs(latitude) > 90 || Math.abs(longitude) > 180) throw new RangeError('Enter a location name and valid coordinates.');
         return { name, latitude, longitude };
     }) };
-}
-
-function guideBoard(snapshot, name, now) {
-    const current = Object.entries(snapshot?.channels || {}).slice(0, 40);
-    const stale = snapshot?.updatedAt && now - snapshot.updatedAt > 30 * 60000;
-    const rows = current.map(([number, entry]) =>
-        `${text(number, 8).padStart(4)}  ${text(entry.now?.title || 'Off air', 38).padEnd(38)}  ${text(entry.next?.title || '-', 38)}`);
-    return { title: name, footer: `${stale ? 'Stale guide' : 'Guide updated'}: ${stamp(snapshot?.updatedAt)}`,
-        body: rows.length ? ['  CH  ON NOW                                  UP NEXT', ...rows].join('\n') : 'No guide listings available' };
 }
 
 async function weatherBoard(forecast, locations, now) {
@@ -84,8 +76,13 @@ class GeneratedChannels {
 
     async updateBoard(job) {
         const now = this.now();
-        const board = job.definition.type === 'guide' ? guideBoard(this.guide(now), job.name, now) :
-            job.definition.type === 'weather' ? await weatherBoard(this.forecast, job.definition.locations, now) :
+        if (job.definition.type === 'guide') {
+            const window = guideWindow(now, job.guideStep ?? 0);
+            await renderGuide(job, guideBoard(this.guide(window), job.name, now, window), this.binary(), this.launch);
+            job.guideStep = window.step + 1;
+            return;
+        }
+        const board = job.definition.type === 'weather' ? await weatherBoard(this.forecast, job.definition.locations, now) :
                 { title: job.name, body: '', footer: job.track ? `${job.track.title}  ${job.track.artist}` : 'Plex music unavailable' };
         if (job.stopped) return;
         for (const [file, value] of Object.entries(board)) {
@@ -202,7 +199,7 @@ class GeneratedChannels {
         await fs.copyFile(this.font, path.join(job.dir, 'font.ttf'));
         await this.updateBoard(job);
         if (job.stopped) return;
-        const scrolling = job.definition.type === 'guide';
+        const guide = job.definition.type === 'guide';
         const music = job.definition.music;
         const visualizer = job.definition.type === 'music' && job.definition.visual === 'waveform';
         const black = job.definition.type === 'music' && job.definition.visual === 'black';
@@ -211,14 +208,16 @@ class GeneratedChannels {
         if (job.stopped) return;
         const base = 'fontfile=font.ttf:reload=30:expansion=none:fontcolor=white';
         const filters = [
-            `drawtext=${base}:textfile=body.txt:fontsize=23:line_spacing=15:x=48:y=${scrolling ? '650-mod(t*26\\,text_h+580)' : '145'}`,
+            `drawtext=${base}:textfile=body.txt:fontsize=23:line_spacing=15:x=48:y=145`,
             'drawbox=x=0:y=0:w=iw:h=108:color=0x172b3b:t=fill',
             'drawbox=x=0:y=648:w=iw:h=72:color=0x172b3b:t=fill',
             `drawtext=${base}:textfile=title.txt:fontsize=44:x=48:y=30`,
             `drawtext=${base}:textfile=footer.txt:fontsize=22:x=48:y=671`,
         ];
         const encoder = job.encoder = this.launch(this.binary(), [
-            '-hide_banner', '-loglevel', 'error', '-nostdin', '-re', '-f', 'lavfi', '-i', `color=${black ? 'black' : '0x101c27'}:s=1280x720:r=30`,
+            '-hide_banner', '-loglevel', 'error', '-nostdin', '-re',
+            ...(guide ? ['-f', 'image2', '-pattern_type', 'none', '-loop', '1', '-framerate', '2', '-i', 'guide.png'] :
+                ['-f', 'lavfi', '-i', `color=${black ? 'black' : '0x101c27'}:s=1280x720:r=30`]),
             ...(music ? ['-f', 's16le', '-ar', '48000', '-ac', '2', '-i', 'pipe:0'] :
                 ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo']),
             ...(artwork ? ['-f', 'image2', '-pattern_type', 'none', '-loop', '1', '-framerate', '1', '-i', 'album.ppm'] : []),
@@ -226,22 +225,24 @@ class GeneratedChannels {
                 `[1:a]asplit[listen][wave];[wave]showwaves=s=1184x380:r=30:mode=line:colors=0x7ed7de[scope];[0:v][scope]overlay=48:170,${filters.join(',')}[picture]`,
                 '-map', '[picture]', '-map', '[listen]'] : artwork ? ['-filter_complex',
                 `[0:v][2:v]overlay=(W-w)/2:168,${filters.join(',')}[picture]`, '-map', '[picture]', '-map', '1:a'] : ['-map', '0:v', '-map', '1:a',
-                ...(black ? [] : ['-vf', filters.join(',')]), ...(music && !black ? ['-af', 'volume=0.35'] : [])]),
+                ...(black ? [] : ['-vf', guide ? 'fps=30' : filters.join(',')]), ...(music && !black ? ['-af', 'volume=0.35'] : [])]),
             '-filter_threads', '1', '-filter_complex_threads', '1', '-threads', '2', '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency',
             '-pix_fmt', 'yuv420p', '-g', '60', '-c:a', 'aac', '-b:a', '128k',
             '-mpegts_flags', '+resend_headers', '-muxdelay', '0', '-f', 'mpegts', 'pipe:1',
         ], { cwd: job.dir, windowsHide: true, stdio: [music ? 'pipe' : 'ignore', 'pipe', 'ignore'] });
         encoder.stdin?.on('error', () => this.stop(job));
         const audio = music ? this.audio(job).catch(() => this.stop(job)) : null;
-        let timer;
+        const interval = guide ? GUIDE_REFRESH : job.definition.type === 'music' ? 1000 : 15000;
+        let timer, pendingRefresh;
+        const schedule = () => { timer = setTimeout(() => { pendingRefresh = refresh(); }, interval); };
         const refresh = async () => {
             try {
                 await this.updateBoard(job);
                 if (artwork) await this.updateArt(job);
             } catch { /* Keep the last complete screen on a transient refresh failure. */ }
-            if (!job.stopped) timer = setTimeout(refresh, job.definition.type === 'music' ? 1000 : 15000);
+            if (!job.stopped) schedule();
         };
-        timer = setTimeout(refresh, job.definition.type === 'music' ? 1000 : 15000);
+        schedule();
         encoder.stdout.on('data', chunk => {
             for (const viewer of job.viewers) {
                 if (viewer.writableLength + chunk.length > 512 * 1024) viewer.destroy();
@@ -256,6 +257,7 @@ class GeneratedChannels {
         } finally {
             this.stop(job);
             clearTimeout(timer);
+            if (guide) await pendingRefresh;
             await audio;
         }
     }
@@ -278,4 +280,4 @@ class GeneratedChannels {
     }
 }
 
-module.exports = { GeneratedChannels, configureGenerated, guideBoard, weatherBoard };
+module.exports = { GeneratedChannels, configureGenerated, weatherBoard };
