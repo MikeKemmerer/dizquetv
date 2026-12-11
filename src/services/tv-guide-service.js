@@ -538,7 +538,12 @@ class TVGuideService extends events.EventEmitter
             const programs = channel.programs;
             const lo = firstProgramAfter(programs, now);
             const current = programs[lo];
-            const shape = program => program ? { title: program.title, start: program.start, stop: program.stop } : null;
+            const shape = program => {
+                if (!program) return null;
+                const episodeTitle = typeof program.sub?.title === 'string' ? program.sub.title.trim() : '';
+                return { title: program.title, start: program.start, stop: program.stop,
+                    ...(episodeTitle ? { episodeTitle } : {}) };
+            };
             const airing = current && Date.parse(current.start) <= now;
             result.channels[number] = { now: airing ? shape(current) : null, next: shape(programs[lo + Number(!!airing)]) };
         }

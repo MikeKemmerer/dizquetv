@@ -597,10 +597,32 @@ For the retro **WeatherStar (WS4KP)** display, run
 On the dizqueTV server set `DIZQUETV_WS4KP_ORIGIN` to the managed capture
 service (for example `http://weatherstar-capture:9798`), restart dizqueTV,
 then select **Generated TV → WeatherStar (WS4KP)**, enter a five-digit US ZIP
-and save. Use `DIZQUETV_WS4KP_ORIGIN_<channel number>` only if a particular
+and optionally choose a Plex server connection and audio playlist under
+**Background music** before saving. The playlist loops in order and replaces
+the capture audio; if Plex is unavailable, the forecast continues with silence.
+Use `DIZQUETV_WS4KP_ORIGIN_<channel number>` only if a particular
 channel needs a different capture host. The address never goes into saved
 channel settings; the ZIP does. Existing **US weather** channels keep their
 city/ZIP lookup and multi-location rotation.
+
+**Plex Home music profiles** are off by default. On a private, trusted
+dizqueTV instance, set `DIZQUETV_PLEX_HOME_SERVERS` to a JSON array of exact
+saved Plex server connection names (for example `["My Plex"]`) and restart.
+Each connection must use a trusted HTTPS Plex Media Server address and the
+Plex Home administrator credential. Select **Plex server connection → Plex
+Home profile → Audio playlist** in Generated TV. Existing connected-account
+playlists need no migration. Like PlexHelper, dizqueTV uses the selected Home
+member's Plex-issued share for that server. A Plex Home switch PIN is not used
+or stored. A member without their own server share is listed but cannot be
+selected. Saved channels reacquire the share after restart. Removing the share
+or disabling the opt-in stops access without falling back to the owner. Share
+results are cached for up to 30 seconds per connection. This does not grant
+users access to the channel editor or provide per-viewer playback access control.
+
+Use **Browser TV** in the top navigation for the dedicated TV page. Select a
+channel and choose **Watch fullscreen** with the pointer or keyboard. If the
+browser denies fullscreen, the TV page still fills the window. **Back to Player**
+returns to the existing external-player and embedded playback controls.
 
 The capture launcher, `tools/weatherstar-capture.cjs`, is mounted read-only
 and run with `node /capture.cjs` inside the ws4channels image in place of its

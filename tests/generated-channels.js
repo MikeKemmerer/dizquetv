@@ -9,6 +9,7 @@ const express = require('express');
 const { router } = require('../src/video');
 const { browserTv } = require('../src/services/browser-tv');
 const { GeneratedChannels, configureGenerated, weatherBoard, weatherstarSource } = require('../src/services/generated-channel');
+const { generatedMusic } = require('../src/services/generated-music');
 const { guideCells, guideBoard, guideDisplay, guideWindow } = require('../src/services/generated-guide');
 const TVGuideService = require('../src/services/tv-guide-service');
 
@@ -90,6 +91,7 @@ async function run() {
     }
     await assert.rejects(configureGenerated({ type: 'weatherstar', zip: '02108', url: env.DIZQUETV_WS4KP_ORIGIN }),
         /capture origin/);
+    await homePlaylists();
 
     const music = { id: 'shared', playlist: '7' };
     const definition = { type: 'music', visual: 'black', music };
@@ -107,7 +109,7 @@ async function run() {
     const playlist = Object.freeze(['A', 'B', 'C']);
     for (const [type, playbackOrder, expected] of [
         ['music', undefined, 'ABCABC'], ['music', 'linear', 'ABCABC'],
-        ['music', 'shuffle', 'BCACAB'], ['guide', 'shuffle', 'ABCABC'],
+        ['music', 'shuffle', 'BCACAB'], ['guide', 'shuffle', 'ABCABC'], ['weatherstar', 'shuffle', 'ABCABC'],
     ]) {
         let cycles = 0;
         const job = { definition: { type, playbackOrder, music }, abort: new AbortController() };
@@ -144,10 +146,13 @@ async function run() {
         binary: () => binary, font: path.join(__dirname, '../resources/font.ttf'), now: () => now,
         guideTimeZone: 'America/Los_Angeles',
         guide: request => guide.getBroadcastGuide(request),
-        weatherstar: (number, zip) => number === 5 || number === 7 ?
-            `http://127.0.0.1:${server.address().port}/zip/${zip}/${number === 5 ? 'stream' : 'offline'}/stream.m3u8` : null,
+        weatherstar: (number, zip) => [5, 7, 8, 9].includes(Number(number)) ?
+            `http://127.0.0.1:${server.address().port}/zip/${zip}/${Number(number) === 7 ? 'offline' : 'stream'}/stream.m3u8` : null,
         forecast, music: {
-            tracks: async () => [{ bytes: audio.length, duration: 2000, title: 'Synthetic tone', artist: 'Fixture' }],
+            tracks: async bound => {
+                if (bound.unavailable) throw new Error('Synthetic grant unavailable');
+                return [{ bytes: audio.length, duration: 2000, title: 'Synthetic tone', artist: 'Fixture' }];
+            },
             open: async () => { tracks++; return Readable.from([audio]); }, check() {},
             artwork: async () => Buffer.concat([Buffer.from('P6\n8 8\n255\n'), Buffer.alloc(8 * 8 * 3, 150)]),
         },
@@ -159,7 +164,8 @@ async function run() {
     });
     const configs = [null, { type: 'guide', music: {} }, { type: 'weather', locations, music: {} },
         { type: 'music', visual: 'waveform', music: {} }, { type: 'music', visual: 'artwork', music: {} },
-        ...Array.from({ length: 3 }, () => ({ type: 'weatherstar', zip: '02108' }))];
+        ...Array.from({ length: 3 }, () => ({ type: 'weatherstar', zip: '02108' })),
+        { type: 'weatherstar', zip: '02108', music: {} }, { type: 'weatherstar', zip: '02108', music: { unavailable: true } }];
     const app = express();
     app.get('/zip/02108/stream/:file', (req, res) => {
         const file = bridgeFiles.get(req.params.file);
@@ -189,6 +195,18 @@ async function run() {
         decoder.once('error', reject);
         decoder.once('close', code => code === 0 ? resolve(output) : reject(new Error(`Decoder exited ${code}: ${error}`)));
     });
+    const listen = (number, route) => new Promise((resolve, reject) => {
+        const input = route === '/video' ? `${url}/video?channel=${number}` : `${url}/api/browser-tv/${number}`;
+        const decoder = spawn(binary, ['-hide_banner', '-loglevel', 'error', '-i', input,
+            '-map', '0:v', '-t', '3', '-f', 'null', '-', '-map', '0:a', '-t', '3', '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '1',
+            '-f', 's16le', 'pipe:1'], { signal: AbortSignal.timeout(25000) });
+        const chunks = [];
+        let error = '';
+        decoder.stdout.on('data', chunk => chunks.push(chunk));
+        decoder.stderr.on('data', chunk => { error = (error + chunk).slice(-2000); });
+        decoder.once('error', reject);
+        decoder.once('close', code => code === 0 ? resolve(Buffer.concat(chunks)) : reject(new Error(error)));
+    });
     try {
         assert.equal((await fetch(`${url}/radio?channel=1`)).status, 503);
         assert.equal((await fetch(`${url}/m3u8?channel=1`)).status, 409);
@@ -211,6 +229,18 @@ async function run() {
         const before = remuxes;
         await Promise.all([watch(5), watch(5, '/api/browser-tv')]);
         assert.equal(remuxes - before, 1, 'External and Browser TV viewers did not share the WeatherStar bridge');
+        for (let i = 0; generated.active.size && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 20));
+        const soundtrackBefore = remuxes;
+        const streams = await Promise.all([listen(8, '/video'), listen(8, '/api/browser-tv')]);
+        assert.equal(remuxes - soundtrackBefore, 1, 'WeatherStar soundtrack launched per viewer');
+        for (const pcm of streams) {
+            assert(pcm.length >= 2 * 48000 * 2, 'The soundtrack did not sustain playback');
+            assert(toneLevel(pcm, 400) > 40, 'Plex tone was not audible');
+            assert(toneLevel(pcm, 440) < 15, 'The upstream capture audio leaked into the soundtrack');
+        }
+        const silence = await listen(9, '/video');
+        assert(silence.length >= 2 * 48000 * 2 && silence.every(byte => byte === 0),
+            'Unavailable Plex music did not fall back to decodable silence');
     } finally {
         const deadline = setTimeout(() => {
             console.error('Generated channel shutdown did not drain');
@@ -226,6 +256,88 @@ async function run() {
         } finally { clearTimeout(deadline); }
     }
     console.log('Generated guide, weather and WeatherStar decoded through external and Browser TV routes; shared playback drained.');
+}
+
+async function homePlaylists() {
+    let now = 0, allow = false, removed = false;
+    const calls = [];
+    const server = { name: 'Home', uri: 'https://plex.example', _sourceAccessId: 'grant-1', accessToken: 'owner-token' };
+    const db = { getMusicConnections: () => [{ id: 'home', ...server }], getSourceConnection: id => id === 'home' ? server : null };
+    const makeMusic = () => generatedMusic(db, { now: () => now, enabled: () => allow,
+        cloud: async (route, token) => {
+            assert.equal(token, server.accessToken);
+            if (route === '/api/v2/user') return '<user id="1" homeAdmin="true" title="Owner"/>';
+            if (route === '/api/users/') return `<MediaContainer>
+                <User id="2" home="1" protected="0" title="Rock &amp; Roll"/>
+                <User id="3" home="true" title="Jazz"/>
+                <User id="4" home="1" protected="1" title="PIN user"/>
+                <User id="5" home="1" title="No share"/>
+                <User id="6" home="0" title="Outside Home"/>
+            </MediaContainer>`;
+            assert.equal(route, '/api/servers/machine-id/shared_servers');
+            return `<MediaContainer><SharedServer userID="2" accessToken="second-token"/>
+                <SharedServer userID="3" accessToken="third-token"/>
+                ${removed ? '' : '<SharedServer userID="4" accessToken="profile-four-token"/>'}
+                <SharedServer userID="6" accessToken="non-home-token"/>
+            </MediaContainer>`;
+        },
+        serverClient: (_id, token) => ({ get: async route => {
+            calls.push([route, token]);
+            if (route === '/') return { MediaContainer: { machineIdentifier: 'machine-id' } };
+            const Metadata = route.startsWith('/playlists?') ? [{ ratingKey: 7, playlistType: 'audio', title: token || 'owner' }] :
+                [{ type: 'track', duration: 2000, Media: [{ Part: [{ key: '/library/parts/7/file', size: 100 }] }] }];
+            return { MediaContainer: { Metadata } };
+        } }),
+    });
+    const music = makeMusic();
+    assert.deepEqual(music.connections(), [{ id: 'home', name: 'Home' }]);
+    await assert.rejects(music.profiles('home'), /not authorized/);
+    assert.deepEqual(calls, []);
+    allow = true;
+    assert.deepEqual(music.connections(), [{ id: 'home', name: 'Home', homeProfiles: true }]);
+    const profiles = await music.profiles('home');
+    assert.deepEqual(profiles, [
+        { id: 'connected', name: 'Owner', unavailable: false },
+        { id: '2', name: 'Rock & Roll', unavailable: false },
+        { id: '3', name: 'Jazz', unavailable: false },
+        { id: '4', name: 'PIN user', unavailable: false },
+        { id: '5', name: 'No share', unavailable: true },
+    ]);
+    await Promise.all(['5', '6'].map(profile => assert.rejects(music.playlists('home', profile), /not authorized/)));
+    assert.equal(calls.length, 1, 'Unauthorized profiles reached Plex Media Server');
+    await music.playlists('home', 'connected');
+    await music.playlists('home', '3');
+    const definition = await configureGenerated({ type: 'guide', music: { id: 'home', profile: '2', playlist: '7' } }, music);
+    const bound = definition.music;
+    assert.deepEqual(bound, { id: 'home', access: 'grant-1', playlist: '7', profile: '2', machine: 'machine-id' });
+    assert.deepEqual(calls.slice(1).map(([, token]) => token), [undefined, 'third-token', 'second-token']);
+    const [track] = await music.tracks(bound);
+    await music.open(bound, track);
+    assert.deepEqual(calls.at(-1), ['/library/parts/7/file', 'second-token']);
+    assert.deepEqual(await music.playlists('home', '4'), [{ id: '7', name: 'profile-four-token' }]);
+    const saved = JSON.parse(JSON.stringify(await music.bind('home', '7', '4')));
+    assert.deepEqual(saved, { id: 'home', access: 'grant-1', playlist: '7', profile: '4', machine: 'machine-id' });
+    const restarted = makeMusic();
+    const [restartedTrack] = await restarted.tracks(saved);
+    await restarted.open(saved, restartedTrack);
+    assert.deepEqual(calls.at(-1), ['/library/parts/7/file', 'profile-four-token']);
+    removed = true;
+    now += 31000;
+    await assert.rejects(restarted.check(saved), /not authorized/);
+    await assert.rejects(restarted.open(saved, restartedTrack), /not authorized/);
+    assert.equal(calls.at(-1)[0], '/');
+    server._sourceAccessId = 'different-grant';
+    await assert.rejects(music.tracks(bound), /no longer authorized/);
+}
+
+function toneLevel(pcm, frequency) {
+    let sine = 0, cosine = 0;
+    for (let i = 0; i < 48000; i++) {
+        const value = pcm.readInt16LE(i * 2), angle = i * 2 * Math.PI * frequency / 48000;
+        sine += value * Math.sin(angle);
+        cosine += value * Math.cos(angle);
+    }
+    return Math.hypot(sine, cosine) / 24000;
 }
 
 async function createBridgeFiles(binary) {

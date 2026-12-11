@@ -23,4 +23,10 @@ assert.deepEqual(guide.getNowNext(now), {
 assert.equal(guide.getNowNext(now + 60000).channels[7].now, null);
 assert.equal(guide.getNowNext(now + 60000).channels[7].next.title, 'After the gap');
 assert.equal(guide.getNowNext(now + 120000).channels[7].now.title, 'After the gap');
+guide.cached[7].programs[1].sub = { title: 'The Mystery Clock', season: 2, episode: 3 };
+guide.cached[7].programs[2].sub = { title: '  ' };
+assert.deepEqual(guide.getNowNext(now).channels[7], {
+    now: { title: 'At noon', episodeTitle: 'The Mystery Clock', start: time(0), stop: time(60) },
+    next: { title: 'After the gap', start: time(120), stop: time(180) },
+});
 console.log('Now and Next checks passed.');

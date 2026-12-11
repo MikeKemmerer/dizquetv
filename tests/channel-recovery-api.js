@@ -110,7 +110,11 @@ async function run() {
         app.use(router({ 'ffmpeg-settings': { find: () => [ffmpeg] }, 'plex-settings': { find: () => [plex] } },
             service, {}, {}, {}, {}, {}, {}, {}, { hardBreakSchedule: new HardBreakSchedule(service),
                 generatedChannels: { weatherstar: (number, zip) => [32, 33].includes(Number(number)) && zip === '02108'
-                    ? 'http://bridge:9798/zip/02108/stream/stream.m3u8' : null },
+                    ? 'http://bridge:9798/zip/02108/stream/stream.m3u8' : null,
+                    music: { bind: async (id, playlist) => {
+                        if (id !== 'soundtrack-server' || playlist !== '7') throw new RangeError('Playlist unavailable')
+                        return { id, playlist, access: 'fixture-grant' }
+                    } } },
                 weatherLocations: lookupWeather }))
         server = await new Promise(resolve => {
             const listener = app.listen(0, '127.0.0.1', () => resolve(listener))
@@ -144,13 +148,18 @@ async function run() {
         const guideEmpty = (await request('/api/channel-editor/31')).value
         const guideDefinition = { type: 'guide' }
         const weatherstarState = { type: 'weatherstar', zip: '02108' }
-        const weatherstar = { ...weatherstarState, url: 'http://ignored.invalid/feed', music: { id: 'ignored' } }
+        const weatherstar = { ...weatherstarState, url: 'http://ignored.invalid/feed' }
         assert.equal((await createGenerated(guideInput, guideEmpty, weatherstar)).status, 400)
         const weatherstarInput = { ...guideInput, number: 33 }
         const weatherstarEmpty = (await request('/api/channel-editor/33')).value
-        assert.equal((await createGenerated(weatherstarInput, weatherstarEmpty, weatherstar)).status, 200)
+        const music = { id: 'soundtrack-server', playlist: '7' }
+        assert.equal((await createGenerated(weatherstarInput, weatherstarEmpty,
+            { ...weatherstar, music: { ...music, playlist: '8' } })).status, 400)
+        assert.equal((await createGenerated(weatherstarInput, weatherstarEmpty,
+            { ...weatherstar, music: { ...music, access: 'untrusted' } })).status, 200)
         const weatherstarSaved = (await request('/api/channel-editor/33')).value.channel
-        assert.deepEqual(weatherstarSaved._generatedChannel, weatherstarState)
+        assert.deepEqual(weatherstarSaved._generatedChannel,
+            { ...weatherstarState, music: { ...music, access: 'fixture-grant' } })
         await service.deleteChannel(33)
         assert.equal((await createGenerated(guideInput, guideEmpty, { type: 'sports' })).status, 400)
         assert.equal((await createGenerated(guideInput, guideEmpty, { type: 'weather',

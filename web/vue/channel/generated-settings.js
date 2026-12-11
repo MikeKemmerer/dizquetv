@@ -4,8 +4,8 @@ module.exports = {
     props: ['number', 'identity', 'dizquetv', 'create'],
     emits: ['saved'],
     setup(props, { emit }) {
-        const draft = reactive({ ready: Boolean(props.create), saving: false, type: props.create ? 'guide' : '', visual: 'waveform', profile: '', playlist: '',
-            profiles: [], playlists: [], loadingPlaylists: false, locations: [], weatherstarZip: '',
+        const draft = reactive({ ready: Boolean(props.create), saving: false, type: props.create ? 'guide' : '', visual: 'waveform', server: '', profile: '', playlist: '',
+            servers: [], profiles: [], playlists: [], loadingProfiles: false, loadingPlaylists: false, locations: [], weatherstarZip: '',
             playbackOrder: 'linear', provider: '', error: '', status: '' })
         let next = 0, request = 0
         const prefix = `generated-channel-${useId()}`
@@ -21,7 +21,7 @@ module.exports = {
             lookup.results = []
             lookup.status = ''
         }
-        onBeforeUnmount(resetLookup)
+        onBeforeUnmount(() => { resetLookup(); request++ })
         async function searchLocations(event) {
             event.preventDefault()
             if (lookup.pending || draft.saving || draft.locations.length >= 8) return
@@ -51,23 +51,64 @@ module.exports = {
             lookup.status = `Added ${result.name}.`
             searchInput.value?.focus()
         }
+        function resetPlaylist() {
+            draft.playlist = ''
+            draft.playlists = []
+            draft.loadingPlaylists = false
+            draft.provider = ''
+        }
+        const homeSelected = () => draft.servers.some(item => item.id === draft.server && item.homeProfiles)
+        async function selectServer(server, savedProfile = '', savedPlaylist = '') {
+            const attempt = ++request
+            draft.server = server
+            draft.profile = ''
+            draft.profiles = []
+            draft.loadingProfiles = false
+            resetPlaylist()
+            if (!server) return
+            if (!homeSelected()) {
+                if (savedProfile && savedProfile !== 'connected') {
+                    draft.profile = savedProfile
+                    draft.provider = 'Enable Plex Home on this server to use the saved profile.'
+                    return
+                }
+                return playlists('connected', savedPlaylist)
+            }
+            draft.loadingProfiles = true
+            try {
+                const profiles = await props.dizquetv.generatedMusicProfiles(server)
+                if (attempt !== request) return
+                draft.profiles = profiles
+                if (savedProfile && draft.profiles.some(item => item.id === savedProfile && !item.unavailable)) {
+                    return playlists(savedProfile, savedPlaylist)
+                }
+                if (savedProfile) draft.provider = 'The saved profile is unavailable. Choose a different profile or leave the channel unchanged.'
+            } catch {
+                if (attempt !== request) return
+                draft.profiles = [{ id: 'connected', name: 'Connected Plex account' }]
+                draft.provider = 'Plex Home profiles could not be loaded.'
+                if (savedProfile === 'connected') return playlists(savedProfile, savedPlaylist)
+            } finally {
+                if (attempt === request) draft.loadingProfiles = false
+            }
+        }
         async function playlists(profile, selected = '') {
             const attempt = ++request
             draft.profile = profile
-            draft.playlist = ''
-            draft.playlists = []
-            draft.provider = ''
+            draft.loadingProfiles = false
+            resetPlaylist()
             draft.loadingPlaylists = Boolean(profile)
             if (!profile) return
             try {
-                const items = await props.dizquetv.generatedMusic(profile)
+                const items = profile === 'connected' ? await props.dizquetv.generatedMusic(draft.server) :
+                    await props.dizquetv.generatedProfilePlaylists(draft.server, profile)
                 if (attempt !== request) return
                 draft.playlists = items
                 if (items.some(item => item.id === selected)) draft.playlist = selected
-                if (!items.length) draft.provider = 'This linked profile has no audio playlists.'
+                if (!items.length) draft.provider = 'This Plex server connection has no accessible audio playlists.'
                 else if (selected && !draft.playlist) draft.provider = 'The saved playlist is no longer available. Choose a replacement.'
             } catch {
-                if (attempt === request) draft.provider = 'Audio playlists are unavailable for this linked profile.'
+                if (attempt === request) draft.provider = 'Audio playlists are unavailable for this Plex server connection.'
             } finally {
                 if (attempt === request) draft.loadingPlaylists = false
             }
@@ -87,15 +128,13 @@ module.exports = {
                     draft.playbackOrder = saved.playbackOrder || 'linear'
                     draft.locations = (saved.locations || []).map(locationRow)
                     draft.weatherstarZip = saved.zip || ''
-                    draft.profile = saved.music?.id || ''
-                    draft.playlist = saved.music?.playlist || ''
                 }
                 draft.ready = true
                 try {
-                    draft.profiles = await props.dizquetv.generatedMusic()
-                    if (draft.profile) await playlists(draft.profile, draft.playlist)
-                    else if (!draft.profiles.length) draft.provider = 'Link a Plex profile in Settings > Plex to use a music playlist.'
-                } catch { draft.provider = 'Linked Plex profiles are unavailable.' }
+                    draft.servers = await props.dizquetv.generatedMusic()
+                    if (saved?.music) await selectServer(saved.music.id, saved.music.profile || 'connected', saved.music.playlist)
+                    else if (!draft.servers.length) draft.provider = 'Connect a Plex server in Settings > Plex to use a music playlist.'
+                } catch { draft.provider = 'Plex server connections are unavailable.' }
             } catch (error) {
                 draft.error = error.message || 'Could not load generated channel settings.'
             }
@@ -104,9 +143,9 @@ module.exports = {
             event.preventDefault()
             if (!draft.ready || draft.saving) return
             draft.error = draft.status = ''
-            const usePlex = draft.type && draft.type !== 'weatherstar'
-            if (usePlex && (draft.type === 'music' || draft.profile) && !draft.playlist) {
-                draft.error = 'Choose a playlist from a linked Plex profile.'
+            if (draft.type && (draft.type === 'music' || draft.server) &&
+                (!draft.profile || !draft.playlist || draft.loadingProfiles || draft.loadingPlaylists)) {
+                draft.error = 'Choose an available Plex profile and audio playlist.'
                 return
             }
             if (draft.type === 'weather' && !draft.locations.length) {
@@ -118,7 +157,8 @@ module.exports = {
                 ...(draft.type === 'weather' ? { locations: draft.locations.map(({ name, latitude, longitude }) =>
                     ({ name, latitude: Number(latitude), longitude: Number(longitude) })) } : {}),
                 ...(draft.type === 'weatherstar' ? { zip: draft.weatherstarZip } : {}),
-                ...(usePlex && draft.profile ? { music: { id: draft.profile, playlist: draft.playlist } } : {}),
+                ...(draft.server ? { music: { id: draft.server, playlist: draft.playlist,
+                    ...(draft.profile !== 'connected' ? { profile: draft.profile } : {}) } } : {}),
             } : null
             const expected = { ...props.identity }
             draft.saving = true
@@ -207,20 +247,27 @@ module.exports = {
                         h('button', { type: 'button', class: 'btn btn-outline-secondary mb-3', disabled: draft.locations.length >= 8,
                             onClick: () => draft.locations.push(locationRow()) }, 'Enter coordinates manually'),
                     ] : null,
-                    draft.type && draft.type !== 'weatherstar' ? [
-                        field('select', 'profile', draft.type === 'music' ? 'Linked Plex profile' : 'Background music profile (optional)',
-                            draft.profile, playlists, { required: draft.type === 'music' }, [
-                                option('', draft.type === 'music' ? 'Choose a profile' : 'No background music'),
-                                ...draft.profiles.map(item => option(item.id, item.name)),
+                    draft.type ? h('fieldset', { class: 'mb-3' }, [
+                        h('legend', { class: 'h6' }, draft.type === 'music' ? 'Playlist source' : 'Background music (optional)'),
+                        field('select', 'server', 'Plex server connection',
+                            draft.server, selectServer, { required: draft.type === 'music' }, [
+                                option('', draft.type === 'music' ? 'Choose a server' : 'No background music'),
+                                ...draft.servers.map(item => option(item.id, item.name)),
                             ]),
-                        draft.type === 'music' || draft.profile ? field('select', 'playlist', 'Audio playlist', draft.playlist,
+                        homeSelected() ? field('select', 'profile', 'Plex Home profile', draft.profile, playlists,
+                            { required: true, disabled: draft.loadingProfiles }, [
+                                option('', draft.loadingProfiles ? 'Loading profiles' : 'Choose a profile', { disabled: true }),
+                                ...draft.profiles.map(item => option(item.id, item.unavailable
+                                    ? `${item.name} (${item.reason || 'No server access'})` : item.name, { disabled: item.unavailable })),
+                            ]) : null,
+                        draft.type === 'music' || draft.server ? field('select', 'playlist', 'Audio playlist', draft.playlist,
                             value => { draft.playlist = value }, { required: true, disabled: !draft.profile || draft.loadingPlaylists }, [
-                                option('', !draft.profile ? 'Choose a Plex profile first' : draft.loadingPlaylists
+                                option('', !draft.server ? 'Choose a Plex server first' : !draft.profile ? 'Choose a Plex Home profile first' : draft.loadingPlaylists
                                     ? 'Loading playlists' : 'Choose a playlist'),
                                 ...draft.playlists.map(item => option(item.id, item.name)),
                             ]) : null,
                         h('p', { 'aria-live': 'polite' }, draft.provider),
-                    ] : null,
+                    ]) : null,
                     draft.type === 'music' ? [
                         h('fieldset', { class: 'mb-3' }, [
                             h('legend', { class: 'h6' }, 'Playback order'),

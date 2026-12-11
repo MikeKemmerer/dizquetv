@@ -123,7 +123,7 @@ class PlexServerDB
     getMusicConnections() {
         return this.db['plex-servers'].find()
             .filter(server => server.accessToken && typeof server._id === 'string' && /^[a-z0-9-]{1,80}$/i.test(server._id))
-            .map(server => ({ id: server._id, name: server.name }));
+            .map(server => ({ id: server._id, name: server.name, uri: server.uri }));
     }
 
     getSourceConnection(id) {

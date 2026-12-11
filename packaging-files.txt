@@ -63,6 +63,7 @@ src/services/hard-break-schedule.js
 src/services/generated-channel.js
 src/services/generated-guide.js
 src/services/generated-music.js
+src/services/plex-home-music.js
 src/services/weather-forecast.js
 src/services/media-diagnostics.js
 src/services/filler-generator.js
