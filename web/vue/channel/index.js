@@ -341,7 +341,7 @@ function validURL(url) {
     return /^(ftp|http|https):\/\/[^ "]+$/.test(url)
 }
 
-function validateChannel(channel, channels, isNew, originalNumber, now = new Date()) {
+function validateChannel(channel, channels, isNew, originalNumber, now = new Date(), allowEmpty = false) {
     const errors = {}
     const usedNumbers = (channels || []).map(item => Number(item.number))
     const numberText = channel.number == null ? '' : String(channel.number)
@@ -357,7 +357,7 @@ function validateChannel(channel, channels, isNew, originalNumber, now = new Dat
     else if (channel.overlayIcon && !validURL(channel.icon)) errors.icon = 'Please enter a valid image URL. Cant overlay an invalid image.'
     else if (Number.isNaN(startTime.getTime()) || startTime > now) {
         errors.startTime = 'Start time must not be set in the future.'
-    } else if (!Array.isArray(channel.programs) || channel.programs.length === 0) {
+    } else if (!Array.isArray(channel.programs) || (!allowEmpty && channel.programs.length === 0)) {
         errors.programs = 'No programs have been selected. Select at least one program.'
     } else if (channel.watermark && channel.watermark.enabled && !validNumber(channel.watermark.width, 0.01, 100)) {
         errors.watermark = 'Please include a valid watermark width.'
@@ -437,6 +437,7 @@ module.exports = {
         const isNewChannel = ref(initial.isNew)
         const originalNumber = ref(initial.originalNumber)
         const tab = ref(initial.isNew ? 'basic' : 'programming')
+        const generatedVisited = ref(false)
         const error = ref({})
         const saving = ref(false)
         const showTools = ref(false)
@@ -851,6 +852,7 @@ module.exports = {
         }
         function setTab(value) {
             tab.value = value
+            if (value === 'generated') generatedVisited.value = true
         }
         function openProgram(index) {
             selectedProgram.value = index
@@ -1333,10 +1335,10 @@ module.exports = {
             }
         }
 
-        function validate() {
-            return validateChannel(channel, channelsForSelect, isNewChannel.value, originalNumber.value)
+        function validate(allowEmpty) {
+            return validateChannel(channel, channelsForSelect, isNewChannel.value, originalNumber.value, undefined, allowEmpty)
         }
-        async function finish(result, confirmed = false) {
+        async function finish(result, confirmed = false, generatedDefinition) {
             if (saving.value || sourceBusy.value) return false
             if (result === undefined) {
                 if (!confirmed) recordEdit('Edit channel')
@@ -1348,7 +1350,7 @@ module.exports = {
                 emit('update:visible', false)
                 return true
             }
-            const validation = validate()
+            const validation = validate(Boolean(generatedDefinition))
             error.value = validation
             if (validation.any) {
                 tab.value = validation.tab
@@ -1361,6 +1363,7 @@ module.exports = {
                 tab.value = Object.keys(problem.errors || {}).some(key => key === 'sources' || key.startsWith('cadence-')) ? 'sources' : 'recipe'
                 return false
             }
+            if (generatedDefinition && sourceEdits) throw new Error('Remove the unsaved followed-source changes before creating a generated channel.')
             const saved = channelForSave(channel)
             const unchangedProgramming = initialProgrammingSnapshot === programmingSnapshot(channel)
             const unchangedPausedFirstProgram = initiallyPaused && channel.onDemand.isOnDemand &&
@@ -1398,7 +1401,7 @@ module.exports = {
             try {
                 saving.value = true
                 recordEdit('Edit channel')
-                await props.onDone(JSON.parse(json), sourceEdits)
+                await props.onDone(JSON.parse(json), sourceEdits, generatedDefinition)
                 dirty.value = false
                 await clearDraft().catch(problem => {
                     console.error('Channel saved, but its local draft could not be removed.', problem)
@@ -1413,6 +1416,7 @@ module.exports = {
                 if (sourceEdits) sourceMessage.value = conflict.value ? error.value.programs :
                     'Unable to save channel and source recipe. Your draft is retained. Retry with the same choices; no separate Follow save is required.'
                 if (props.editorContext) persistDraft().catch(() => {})
+                if (generatedDefinition) throw saveError
                 console.error(saveError)
                 return false
             } finally {
@@ -1821,14 +1825,21 @@ module.exports = {
                     : null,
             ])
         }
-        function epgTab() {
-            return h('div', { class: 'modal-body' }, [
-                props.editorContext?.id && !props.editorContext.recoveryId && props.dizquetv.saveGeneratedChannel
+        function generatedTab() {
+            const creating = isNewChannel.value && props.editorContext && !props.editorContext.recoveryId
+            return h('div', { class: 'modal-body', style: { display: tab.value === 'generated' ? undefined : 'none' } }, [
+                h('h6', 'Scrolling guide, weather and Plex music'),
+                creating || (props.editorContext?.id && !props.editorContext.recoveryId)
                     ? h(GeneratedSettings, { number: originalNumber.value, identity: props.editorContext, dizquetv: props.dizquetv,
+                        create: creating ? definition => finish(channel, false, definition) : undefined,
                         onSaved: (revision, previous) => {
                             if (props.editorContext.revision === previous) props.editorContext.revision = revision
                         } })
-                    : null,
+                    : h('p', 'Save and reopen this channel before changing its generated source.'),
+            ])
+        }
+        function epgTab() {
+            return h('div', { class: 'modal-body' }, [
                 check('Stealth Mode', channel.stealth, value => { channel.stealth = value }),
                 input('Placeholder program title:', channel.guideFlexPlaceholder, value => { channel.guideFlexPlaceholder = value }),
                 input('Minimum program duration to appear in the TV guide (seconds):',
@@ -2194,6 +2205,7 @@ module.exports = {
                     })
                     : tab.value === 'flex' ? flexTab()
                         : tab.value === 'epg' ? epgTab()
+                            : tab.value === 'generated' ? null
                             : tab.value === 'ffmpeg' ? ffmpegTab() : onDemandTab()
             return h('div', { class: 'modal', style: { display: props.visible ? 'block' : 'none', backgroundColor: 'rgba(0,0,0,.5)' } }, [
                 h('div', { class: `modal-dialog modal-xl channel-editor-dialog ${showTools.value ? 'channel-editor-modal-big' : ''}` }, [
@@ -2213,6 +2225,7 @@ module.exports = {
                                 tabButton('Properties', 'basic'), tabButton('Programming', 'programming'),
                                 ...(sourceSupported ? [tabButton('Sources', 'sources'), tabButton('Recipe', 'recipe')] : []),
                                 tabButton('Flex', 'flex'), tabButton('EPG', 'epg'),
+                                ...(props.dizquetv.saveGeneratedChannel ? [tabButton('Generated TV', 'generated')] : []),
                                 tabButton('FFmpeg', 'ffmpeg'), tabButton('On-demand', 'ondemand'),
                             ]),
                             h('h5', { class: 'modal-title' }, isNewChannel.value
@@ -2221,13 +2234,14 @@ module.exports = {
                         ]),
                         recoveryToolbar(),
                         body,
+                        (tab.value === 'generated' || (isNewChannel.value && generatedVisited.value)) ? generatedTab() : null,
                         h('div', { class: 'modal-footer' }, [
                             error.value.any ? h('span', { class: 'text-danger' }, 'There were errors. Please review the form.') : null,
-                            !channel.programs.length && tab.value !== 'programming'
+                            !channel.programs.length && !['programming', 'generated'].includes(tab.value)
                                 ? h('span', { class: 'text-info' }, 'Use the Programming tab to add programs.') : null,
                             h('div', { class: 'action-group editor-actions' }, [
                                 h('button', { class: 'btn btn-sm btn-link', type: 'button', onClick: () => finish() }, 'Cancel'),
-                                h('button', {
+                                isNewChannel.value && tab.value === 'generated' ? null : h('button', {
                                     class: 'btn btn-sm btn-primary',
                                     type: 'button',
                                     disabled: saving.value || sourceBusy.value || !channel.programs.length,

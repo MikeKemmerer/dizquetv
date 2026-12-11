@@ -1,10 +1,13 @@
 const fs = require('node:fs/promises');
+const { createReadStream, createWriteStream } = require('node:fs');
+const { pipeline } = require('node:stream/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { UUID, MAX_AUDIO_MS, MAX_FILE, RATE, WIDTH, HEIGHT, BYTES_PER_FRAME,
     failure, recipeFrom, mixAudio, runFfmpeg, renderFiller } = require('./filler-render');
 
-const INPUT_MAX = 8 * 1024 * 1024;
+const IMAGE_INPUT_MAX = 8 * 1024 * 1024;
+const AUDIO_INPUT_MAX = 64 * 1024 * 1024;
 const LIBRARY_MAX = 512 * 1024 * 1024;
 const INPUT_MAX_COUNT = 16;
 const INPUT_TTL = 60 * 60 * 1000;
@@ -25,10 +28,10 @@ async function directory(folder) {
     if (!(await fs.lstat(folder)).isDirectory()) throw failure('FILLER_STORAGE_UNAVAILABLE', 503);
 }
 
-function waveBytes(pcm) {
+function waveHeader(size) {
     const header = Buffer.alloc(44);
     header.write('RIFF');
-    header.writeUInt32LE(pcm.length + 36, 4);
+    header.writeUInt32LE(size + 36, 4);
     header.write('WAVEfmt ', 8);
     header.writeUInt32LE(16, 16);
     header.writeUInt16LE(1, 20);
@@ -38,19 +41,21 @@ function waveBytes(pcm) {
     header.writeUInt16LE(BYTES_PER_FRAME, 32);
     header.writeUInt16LE(16, 34);
     header.write('data', 36);
-    header.writeUInt32LE(pcm.length, 40);
-    return Buffer.concat([header, pcm]);
+    header.writeUInt32LE(size, 40);
+    return header;
 }
 
-function waveform(pcm) {
-    const frames = pcm.length / BYTES_PER_FRAME, peak = new Array(120).fill(0);
-    for (let bin = 0; bin < peak.length; bin++) {
-        for (let i = Math.floor(frames * bin / peak.length); i < Math.floor(frames * (bin + 1) / peak.length); i++) {
-            peak[bin] = Math.max(peak[bin], Math.abs(pcm.readInt16LE(i * 4)), Math.abs(pcm.readInt16LE(i * 4 + 2)));
+async function* waveWithPeaks(file, size, peaks) {
+    yield waveHeader(size);
+    const frames = size / BYTES_PER_FRAME;
+    let frame = 0, bin = 0, end = Math.floor(frames / peaks.length);
+    for await (const chunk of createReadStream(file)) {
+        for (let i = 0; i < chunk.length; i += BYTES_PER_FRAME, frame++) {
+            if (frame === end) end = Math.floor(frames * (++bin + 1) / peaks.length);
+            peaks[bin] = Math.max(peaks[bin], Math.abs(chunk.readInt16LE(i)), Math.abs(chunk.readInt16LE(i + 2)));
         }
+        yield chunk;
     }
-    const scale = Math.max(1, ...peak);
-    return peak.map(value => Math.round(value * 100 / scale));
 }
 
 class FillerGenerator {
@@ -142,7 +147,8 @@ class FillerGenerator {
             const raw = path.join(folder, 'source');
             const { type, label } = await load(raw);
             const stats = await fs.lstat(raw);
-            if (!stats.isFile() || stats.size <= 0 || stats.size > INPUT_MAX) throw failure('FILLER_INVALID_INPUT');
+            if (!stats.isFile() || stats.size <= 0) throw failure('FILLER_INVALID_INPUT');
+            if (stats.size > (kind === 'image' ? IMAGE_INPUT_MAX : AUDIO_INPUT_MAX)) throw failure('FILLER_INPUT_TOO_LARGE', 413);
             const item = { id, folder, kind, name: String(label || name || 'Audio').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 100),
                 created: Date.now() };
             const binary = this.binary(), run = args => runFfmpeg(binary, args, { cwd: folder, timeout: 30000 });
@@ -163,14 +169,19 @@ class FillerGenerator {
                     '-threads', '1', '-i', 'source', '-map', '0:a:0', '-vn', '-sn', '-dn',
                     '-t', String(MAX_AUDIO_MS / 1000 + .02), '-ac', '2', '-ar', String(RATE), '-c:a', 'pcm_s16le', '-f', 's16le', 'decoded.pcm',
                 ]);
-                const pcm = await fs.readFile(path.join(folder, 'decoded.pcm'));
-                item.duration = Math.floor(pcm.length * 1000 / (RATE * BYTES_PER_FRAME));
-                if (item.duration < 250 || item.duration > MAX_AUDIO_MS) throw failure('FILLER_INVALID_AUDIO_DURATION');
-                item.peaks = waveform(pcm);
+                const decoded = path.join(folder, 'decoded.pcm');
+                const { size } = await fs.stat(decoded);
+                item.duration = Math.floor(size * 1000 / (RATE * BYTES_PER_FRAME));
+                if (item.duration < 250 || size > MAX_AUDIO_MS * (RATE * BYTES_PER_FRAME / 1000)) {
+                    throw failure('FILLER_INVALID_AUDIO_DURATION');
+                }
+                const peaks = new Array(120).fill(0);
                 item.file = path.join(folder, 'audio.wav');
                 item.offset = 44;
-                await fs.writeFile(item.file, waveBytes(pcm));
-                await fs.unlink(path.join(folder, 'decoded.pcm'));
+                await pipeline(waveWithPeaks(decoded, size, peaks), createWriteStream(item.file, { flags: 'wx', mode: 0o600 }));
+                const scale = Math.max(1, ...peaks);
+                item.peaks = peaks.map(value => Math.round(value * 100 / scale));
+                await fs.unlink(decoded);
             }
             await fs.unlink(raw);
             this.inputs.set(id, item);
@@ -203,7 +214,8 @@ class FillerGenerator {
         this.mixing = true;
         try {
             this.previewRecipe = recipeFrom(body, inputId => this.getInput(inputId));
-            return waveBytes(await mixAudio(this.previewRecipe, signal));
+            const pcm = await mixAudio(this.previewRecipe, signal);
+            return Buffer.concat([waveHeader(pcm.length), pcm]);
         } finally {
             this.previewRecipe = null;
             this.mixing = false;
@@ -322,4 +334,4 @@ class FillerGenerator {
     }
 }
 
-module.exports = { FillerGenerator, INPUT_MAX };
+module.exports = { FillerGenerator, IMAGE_INPUT_MAX, AUDIO_INPUT_MAX };

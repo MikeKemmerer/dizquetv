@@ -43,8 +43,8 @@ function createClient(request, defer) {
             data: toJson({ expected, rules }), headers: { 'Content-Type': 'application/json; charset=utf-8' },
         }).then(d => d.data),
         getFillerDecision: number => $http.get(`/api/channel-editor/${encodeURIComponent(number)}/filler-decision`).then(d => d.data),
-        saveChannelEditor: (channel, expected, sourceEdits) => $http({
-            method: 'PUT', url: '/api/channel-editor', data: toJson({ channel, expected, sourceEdits }),
+        saveChannelEditor: (channel, expected, sourceEdits, generatedDefinition) => $http({
+            method: 'PUT', url: '/api/channel-editor', data: toJson({ channel, expected, sourceEdits, generatedDefinition }),
             headers: { 'Content-Type': 'application/json; charset=utf-8' },
         }).then(d => d.data),
         getChannelSources: number => $http.get(`/api/channel-sources/${encodeURIComponent(number)}`).then(d => d.data),

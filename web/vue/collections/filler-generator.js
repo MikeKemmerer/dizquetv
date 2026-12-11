@@ -1,5 +1,6 @@
 const base = '/api/filler-generator';
 const inputUrl = id => `${base}/inputs/${encodeURIComponent(id)}`;
+const audioSizeMiB = 64;
 const seconds = ms => (ms / 1000).toFixed(2);
 const milliseconds = value => String(value).trim() === '' ? NaN : Math.round(Number(value) * 1000);
 const validTrim = track => {
@@ -9,16 +10,18 @@ const validTrim = track => {
 };
 const errors = {
     FILLER_CHOOSE_SHORTFALL: 'Add another track, loop the soundtrack, or leave the tail silent.',
-    FILLER_INPUT_LIMIT: 'The file is too large or the input library is full.',
+    FILLER_INPUT_LIMIT: 'The input library is full. Remove an unused input and try again.',
+    FILLER_INPUT_TOO_LARGE: `Choose audio up to ${audioSizeMiB} MiB or a background up to 8 MiB.`,
     FILLER_INPUT_UNAVAILABLE: 'An input has expired. Add it again.',
     FILLER_INVALID_MEDIA: 'This file could not be decoded. Try a supported audio or image format.',
-    FILLER_INVALID_AUDIO_DURATION: 'Audio must be between 0.25 seconds and 3 minutes.',
+    FILLER_INVALID_AUDIO_DURATION: 'Choose audio between 0.25 seconds and 15 minutes long.',
     FILLER_INVALID_RECIPE: 'Check the clip duration, text, and soundtrack settings.',
     FILLER_INVALID_TEXT: 'Enter 1 to 80 characters for the name and each text cue.',
     FILLER_INVALID_TRIM: 'Each selection must be at least 0.25 seconds and within the track.',
     FILLER_INTERRUPTED: 'Rendering was interrupted by a restart. Add the inputs again and queue a new render.',
     FILLER_PLEX_CONNECTION: 'The selected Plex connection is no longer available.',
-    FILLER_PLEX_TRACK_UNSUPPORTED: 'Choose a Plex track no longer than 3 minutes and no larger than 8 MiB.',
+    FILLER_PLEX_NO_MUSIC_LIBRARY: 'This Plex connection has no accessible music library. Choose another connection or check its Plex sharing settings.',
+    FILLER_PLEX_TRACK_UNSUPPORTED: 'Plex did not return a playable single-file version of this track. Try another track or upload the audio file.',
     FILLER_PLEX_UNAVAILABLE: 'Plex did not return this music. Check the selected connection and try again.',
     FILLER_QUEUE_BUSY: 'The render queue is full. Try again after a job finishes.',
     FILLER_LIBRARY_FULL: 'The generated clips library has reached its storage limit.',
@@ -128,7 +131,8 @@ module.exports = {
             if (!file) return;
             await this.action('upload', async () => {
                 if (kind === 'audio' && this.tracks.length >= 8) return;
-                if (file.size > 8 * 1024 * 1024) throw new Error('Choose a file up to 8 MiB.');
+                const maxMiB = kind === 'audio' ? audioSizeMiB : 8;
+                if (file.size > maxMiB * 1024 * 1024) throw new Error(`Choose a file up to ${maxMiB} MiB.`);
                 const input = await (await request(`/inputs/${kind}`, { method: 'POST', upload: file })).json();
                 if (this.closed) return this.discard(input.id);
                 if (kind === 'audio') this.addTrack(input);
@@ -256,6 +260,13 @@ module.exports = {
         stopAudio() {
             this.audioRequest?.abort();
             this.audioRequest = null;
+            if (this.trackAudio) {
+                const audio = this.trackAudio;
+                this.trackAudio = null;
+                audio.pause();
+                audio.removeAttribute('src');
+                audio.load();
+            }
             if (this.source) { this.source.onended = null; this.source.stop(); this.source = null; }
             this.playing = '';
         },
@@ -264,18 +275,33 @@ module.exports = {
             const wasPlaying = this.playing === id;
             this.stopAudio();
             if (wasPlaying) return;
+            this.error = '';
+            if (track) {
+                if (!validTrim(track)) { this.error = message('FILLER_INVALID_TRIM'); return; }
+                const start = milliseconds(track.start) / 1000, end = milliseconds(track.end) / 1000;
+                const audio = new Audio(`${inputUrl(id)}#t=${start},${end}`);
+                this.trackAudio = audio;
+                this.playing = id;
+                const finish = () => { if (this.trackAudio === audio) this.stopAudio(); };
+                const fail = () => {
+                    if (this.trackAudio !== audio) return;
+                    finish();
+                    this.error = 'Could not play this selection. If the track has expired, add it again.';
+                };
+                audio.onpause = audio.onended = finish;
+                audio.onerror = fail;
+                await audio.play().catch(fail);
+                return;
+            }
             const ctrl = new AbortController();
             this.audioRequest = ctrl;
             this.playing = id;
-            this.error = '';
             try {
-                if (track && !validTrim(track)) throw new Error(message('FILLER_INVALID_TRIM'));
                 const Context = window.AudioContext || window.webkitAudioContext;
                 if (!Context) throw new Error('This browser does not support soundtrack previews.');
                 this.context ||= new Context();
                 await this.context.resume();
-                const response = track ? await request(`/inputs/${track.id}`, { signal: ctrl.signal }) :
-                    await request('/preview', { method: 'POST', json: this.makeRecipe(true), signal: ctrl.signal });
+                const response = await request('/preview', { method: 'POST', json: this.makeRecipe(true), signal: ctrl.signal });
                 const buffer = await this.context.decodeAudioData(await response.arrayBuffer());
                 if (ctrl.signal.aborted) return;
                 const source = this.context.createBufferSource();
@@ -285,8 +311,7 @@ module.exports = {
                 source.onended = () => {
                     if (this.source === source) { this.source = null; this.playing = ''; }
                 };
-                const start = track ? milliseconds(track.start) / 1000 : 0;
-                source.start(0, start, track ? (milliseconds(track.end) / 1000 - start) : buffer.duration);
+                source.start();
             } catch (error) {
                 if (!ctrl.signal.aborted) { this.playing = ''; this.source = null; this.error = error.message; }
             }
@@ -370,10 +395,11 @@ module.exports = {
     </div>
     <div class="filler-inline filler-soundtrack">
       <h6>Soundtrack</h6>
-      <label>Upload audio <input ref="upload" type="file" accept="audio/*,.wav,.mp3,.flac,.ogg,.m4a,.webm" :disabled="!!busy || tracks.length >= 8" @change="upload($event, 'audio')"></label>
+      <label>Upload audio <input ref="upload" type="file" accept="audio/*,.wav,.mp3,.flac,.ogg,.m4a,.webm" aria-describedby="filler-audio-limits" :disabled="!!busy || tracks.length >= 8" @change="upload($event, 'audio')"></label>
       <button type="button" class="btn btn-sm btn-secondary" :aria-expanded="plexOpen" :disabled="!!busy || tracks.length >= 8" @click="togglePlex">Choose from Plex</button>
       <button v-if="tracks.length" type="button" class="btn btn-sm btn-secondary" @click="listen()">{{ playing === 'mix' ? 'Stop soundtrack' : 'Listen to soundtrack' }}</button>
     </div>
+    <small id="filler-audio-limits">Source tracks: up to 15 minutes and 64 MiB each, before trimming.</small>
     <div v-if="plexOpen" class="filler-fields">
       <p v-if="!connections.length && !busy">No saved Plex connections.</p>
       <div v-else class="filler-inline">

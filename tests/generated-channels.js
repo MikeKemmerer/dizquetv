@@ -5,6 +5,7 @@ const { Readable } = require('node:stream');
 const path = require('node:path');
 const express = require('express');
 const { router } = require('../src/video');
+const { browserTv } = require('../src/services/browser-tv');
 const { GeneratedChannels, configureGenerated, guideBoard, weatherBoard } = require('../src/services/generated-channel');
 
 async function run() {
@@ -40,7 +41,7 @@ async function run() {
             return spawn(command, args, options);
         },
     });
-    const configs = [{ type: 'guide' }, { type: 'weather', locations, music: {} },
+    const configs = [null, { type: 'guide' }, { type: 'weather', locations, music: {} },
         { type: 'music', visual: 'waveform', music: {} }, { type: 'music', visual: 'artwork', music: {} }];
     const app = express();
     const channels = { getChannel: async number => configs[number] ?
@@ -48,10 +49,13 @@ async function run() {
     app.use(router(channels, {}, { 'ffmpeg-settings': { find: () => [{ enableFFMPEGTranscoding: true }] } },
         {}, {}, {}, null, generated));
     const server = http.createServer(app);
+    const browser = browserTv({ getChannel: channels.getChannel, binary: () => binary, port: () => server.address().port });
+    app.use('/api/browser-tv', browser.router);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const url = `http://127.0.0.1:${server.address().port}`;
     const watch = (number, route = '/video') => new Promise((resolve, reject) => {
-        const decoder = spawn(binary, ['-hide_banner', '-loglevel', 'error', '-i', `${url}${route}?channel=${number}`,
+        const input = route === '/api/browser-tv' ? `${url}${route}/${number}` : `${url}${route}?channel=${number}`;
+        const decoder = spawn(binary, ['-hide_banner', '-loglevel', 'error', '-i', input,
             '-map', '0:v', '-map', '0:a', '-t', '3', '-f', 'null', '-'],
         { stdio: ['ignore', 'ignore', 'pipe'], signal: AbortSignal.timeout(25000) });
         let error = '';
@@ -60,21 +64,25 @@ async function run() {
         decoder.once('close', code => code === 0 ? resolve() : reject(new Error(`Decoder exited ${code}: ${error}`)));
     });
     try {
-        assert.equal((await fetch(`${url}/radio?channel=0`)).status, 503);
-        assert.equal((await fetch(`${url}/m3u8?channel=0`)).status, 409);
-        await Promise.all([watch(0), watch(0, '/stream'), watch(1)]);
+        assert.equal((await fetch(`${url}/radio?channel=1`)).status, 503);
+        assert.equal((await fetch(`${url}/m3u8?channel=1`)).status, 409);
+        await Promise.all([watch(1), watch(1, '/stream'), watch(2)]);
         assert.equal(encoders, 2, 'The same channel launched an encoder for each client');
         for (let i = 0; generated.active.size && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 20));
         assert.equal(generated.active.size, 0, 'Encoders were left running after their last client disconnected');
         const decoded = tracks;
-        await Promise.all([watch(2), watch(3)]);
+        await Promise.all([watch(3), watch(4)]);
         assert(tracks >= decoded + 4, 'Playback never continued into the next audio track');
+        for (let i = 0; generated.active.size && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 20));
+        assert.equal(generated.active.size, 0);
+        await Promise.all([watch(1, '/api/browser-tv'), watch(2, '/api/browser-tv')]);
     } finally {
         const deadline = setTimeout(() => {
             console.error('Generated channel shutdown did not drain');
             process.exit(1);
         }, 5000);
         try {
+            browser.stop();
             await generated.shutdown();
             await new Promise(resolve => {
                 server.close(resolve);
@@ -82,7 +90,7 @@ async function run() {
             });
         } finally { clearTimeout(deadline); }
     }
-    console.log('Shared generated guide, weather, and looping music decoded and drained successfully.');
+    console.log('Generated guide and weather decoded through external and Browser TV routes; shared playback drained.');
 }
 
 function tone() {

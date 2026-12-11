@@ -52,28 +52,40 @@ async function main() {
     const app = express();
     let grant;
     let tone;
+    let longTone;
     let revokeOnDownload = false;
     const part = { key: '/library/parts/tone.wav' };
     const track = { type: 'track', ratingKey: '13', title: 'Test tone', grandparentTitle: 'Synthetic artist',
         duration: 1000, Media: [{ Part: [part] }] };
     app.use('/library', (req, res) => {
-        if (req.get('X-Plex-Token') !== 'synthetic-plex-token') return res.sendStatus(401);
         const reply = data => res.json({ MediaContainer: data });
-        if (req.path === '/sections') return reply({ Directory: [{ type: 'artist', key: '6' }] });
+        if (req.get('X-Plex-Token') === 'synthetic-no-music-token' && req.path === '/sections') {
+            return reply({ Directory: [{ type: 'movie', key: '5' }] });
+        }
+        if (req.get('X-Plex-Token') !== 'synthetic-plex-token') return res.sendStatus(401);
+        if (req.path === '/sections') return reply({ Directory: [{ type: 'artist', key: '7' }, { type: 'artist', key: '6' }] });
+        if (req.path === '/sections/7/all') return res.sendStatus(503);
         if (req.path === '/sections/6/all' && req.query.title === 'tone' && req.query.type === '10') {
             return reply({ Metadata: [track] });
         }
         if (req.path === '/metadata/13') return reply({ Metadata: [track] });
         if (req.path === '/metadata/14') return reply({ Metadata: [{ ...track, ratingKey: '14', Media: [{ Part: [part, part] }] }] });
+        if (req.path === '/metadata/15') return reply({ Metadata: [{ ...track, ratingKey: '15', duration: 190000,
+            Media: [{ Part: [{ ...part, size: 100 * 1024 * 1024 }] },
+                { Part: [{ key: '/library/parts/long.wav', size: longTone.length }] }] }] });
+        if (req.path === '/metadata/16') return reply({ Metadata: [{ ...track, ratingKey: '16',
+            Media: [{ Part: [{ ...part, size: String(100 * 1024 * 1024) }] }] }] });
         if (req.path === '/parts/tone.wav') {
             if (revokeOnDownload) grant = { ...grant, _sourceAccessId: 'revoked' };
             return res.type('audio/wav').send(tone);
         }
+        if (req.path === '/parts/long.wav') return res.type('audio/wav').send(longTone);
         res.sendStatus(404);
     });
     app.use('/api/filler-generator', router({ generator, fillerDB,
         plexServerDB: { getMusicConnections: () => [{ id: 'one', name: 'Saved Plex', token: 'private' }],
-            getSourceConnection: id => id === 'one' ? grant : undefined } }));
+            getSourceConnection: id => id === 'one' ? grant : id === 'no-music'
+                ? { ...grant, accessToken: 'synthetic-no-music-token' } : undefined } }));
     const server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const endpoint = `http://127.0.0.1:${server.address().port}/api/filler-generator`;
@@ -87,8 +99,13 @@ async function main() {
         const search = await http('/plex/one/search?title=tone');
         assert.equal(search.status, 200);
         assert.deepEqual(await search.json(), [{ id: '13', title: 'Test tone', artist: 'Synthetic artist', duration: 1000 }]);
+        assert.equal((await http('/plex/one/search?title=missing')).status, 502);
         assert.equal((await http('/plex/not-linked/search?title=tone')).status, 404);
+        const noMusic = await http('/plex/no-music/search?title=tone');
+        assert.equal(noMusic.status, 422);
+        assert.equal((await noMusic.json()).error, 'FILLER_PLEX_NO_MUSIC_LIBRARY');
         assert.equal((await http('/plex/one/14', { method: 'POST' })).status, 422);
+        assert.equal((await http('/plex/one/16', { method: 'POST' })).status, 413);
         const job = randomUUID();
         const draft = { ...recipe };
         if (actual) {
@@ -110,6 +127,37 @@ async function main() {
             const imported = await http('/plex/one/13', { method: 'POST' });
             assert.equal(imported.status, 201);
             assert.equal((await imported.json()).duration, 1000);
+            longTone = Buffer.alloc(44 + 192000 * 190);
+            wav.copy(longTone, 0, 0, 44);
+            longTone.writeUInt32LE(longTone.length - 8, 4);
+            longTone.writeUInt32LE(longTone.length - 44, 40);
+            wav.copy(longTone, 44 + 192000 * 188, 44);
+            const longPlex = await http('/plex/one/15', { method: 'POST' });
+            assert.equal(longPlex.status, 201);
+            const plexInput = await longPlex.json();
+            assert.equal(plexInput.duration, 190000);
+            const longUpload = await http('/inputs/audio', { method: 'POST',
+                headers: { 'Content-Type': 'audio/wav' }, body: longTone });
+            assert.equal(longUpload.status, 201);
+            const longInput = await longUpload.json();
+            assert.equal(longInput.duration, 190000);
+            assert.deepEqual(longInput.peaks, plexInput.peaks);
+            assert.equal(longInput.peaks[0], 0);
+            assert.equal(longInput.peaks.at(-1), 100);
+            const byteOffset = 44 + 192000 * 188;
+            const lateRange = await http(`/inputs/${longInput.id}`, { headers: { Range: `bytes=${byteOffset}-${byteOffset + 3}` } });
+            assert.equal(lateRange.status, 206);
+            assert.equal(Buffer.from(await lateRange.arrayBuffer()).readInt16LE(), 9000);
+            for (const input of [longInput, plexInput]) {
+                const latePreview = await submit('/preview', { ...recipe, policy: 'silence',
+                    tracks: [{ id: input.id, start: 188000, end: 189000 }] });
+                assert.equal(latePreview.status, 200);
+                assert.equal(Buffer.from(await latePreview.arrayBuffer()).readInt16LE(44 + 192 * 500), 9000);
+            }
+            const oversizedImage = await http('/inputs/image', { method: 'POST',
+                headers: { 'Content-Type': 'image/png' }, body: longTone.subarray(0, 8 * 1024 * 1024 + 1) });
+            assert.equal(oversizedImage.status, 413);
+            assert.equal((await oversizedImage.json()).error, 'FILLER_INPUT_TOO_LARGE');
             revokeOnDownload = true;
             assert.equal((await http('/plex/one/13', { method: 'POST' })).status, 409);
 
@@ -142,6 +190,7 @@ async function main() {
             assert.equal(mixed.readInt16LE(44), 0);
             assert.equal(mixed.readInt16LE(44 + 192 * 400), 9000);
             assert.equal(mixed.readInt16LE(44 + 192 * 850), 0);
+            draft.tracks = [{ id: plexInput.id, start: 188000, end: 189000 }];
         }
         assert.equal((await submit(`/jobs/${job}`, draft)).status, 202);
         const duplicate = await submit(`/jobs/${job}`, { ...draft, name: 'Not the saved recipe' });

@@ -7,7 +7,7 @@ const BYTES_PER_FRAME = 4;
 const FADE_MS = 250;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const MAX_FILE = 32 * 1024 * 1024;
-const MAX_AUDIO_MS = 180000;
+const MAX_AUDIO_MS = 15 * 60 * 1000;
 const WIDTH = 1280;
 const HEIGHT = 720;
 

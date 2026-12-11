@@ -199,8 +199,28 @@ async function run() {
                 }
                 if (pathname === '/api/filler-generator/inputs/audio' && req.method === 'POST') {
                     for await (const _ of req) { /* Synthetic fixture only. */ }
-                    return send(201, { id: `clip-${++generatorInputs}`, name: req.headers['x-filler-name'], duration: 1275,
+                    return send(201, { id: `clip-${++generatorInputs}`, name: req.headers['x-filler-name'],
+                        duration: req.headers['x-filler-name'] === 'Second.wav' ? 190000 : 1275,
                         peaks: Array.from({ length: 120 }, (_, index) => 20 + index % 70) })
+                }
+                if (pathname === '/api/filler-generator/inputs/clip-2' && req.method === 'GET') {
+                    const wav = Buffer.alloc(44 + 16000 * 190)
+                    wav.write('RIFF', 0)
+                    wav.writeUInt32LE(wav.length - 8, 4)
+                    wav.write('WAVEfmt ', 8)
+                    wav.writeUInt32LE(16, 16)
+                    wav.writeUInt16LE(1, 20)
+                    wav.writeUInt16LE(1, 22)
+                    wav.writeUInt32LE(8000, 24)
+                    wav.writeUInt32LE(16000, 28)
+                    wav.writeUInt16LE(2, 32)
+                    wav.writeUInt16LE(16, 34)
+                    wav.write('data', 36)
+                    wav.writeUInt32LE(wav.length - 44, 40)
+                    const start = Number(req.headers.range?.match(/^bytes=(\d+)-$/)?.[1] || 0)
+                    res.writeHead(206, { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes',
+                        'Content-Range': `bytes ${start}-${wav.length - 1}/${wav.length}`, 'Content-Length': wav.length - start })
+                    return res.end(wav.subarray(start))
                 }
                 if (/^\/api\/filler-generator\/jobs\/[0-9a-f-]+$/.test(pathname) && req.method === 'POST') {
                     let body = ''
@@ -234,6 +254,13 @@ async function run() {
                     }
                     const payload = JSON.parse(body)
                     const channel = pathname === '/api/channel-editor' ? payload.channel : payload
+                    if (payload.generatedDefinition) {
+                        assert.equal(pathname, '/api/channel-editor')
+                        assert.equal(payload.expected.id, null)
+                        assert.deepEqual(channel.programs, [])
+                        channel._generatedChannel = payload.generatedDefinition
+                        channel.programs = [{ isOffline: true, duration: 86400000 }]
+                    }
                     if (pathname === '/api/channel-editor' && payload.expected.id &&
                         payload.expected.revision !== `revision-${writes.length}-${externalRevision}`) {
                         return send(409, { error: 'Synthetic newer saved revision' })
@@ -359,6 +386,8 @@ async function run() {
         await editor.locator('#channelNumber').fill('7')
         await editor.locator('#channelName').fill('Synthetic Channel')
         assert.equal(await editor.getByRole('button', { name: 'Add Channel' }).isDisabled(), true)
+        await editor.getByRole('button', { name: 'Generated TV', exact: true }).press('Enter')
+        await editor.getByRole('button', { name: 'Add generated channel' }).waitFor()
         await editor.getByRole('button', { name: 'Programming', exact: true }).click()
         await editor.getByRole('button', { name: '+', exact: true }).click()
         const library = page.getByRole('dialog', { name: 'Library' })
@@ -410,6 +439,10 @@ async function run() {
 
         await page.goto(`${origin}/#!/player`)
         await page.locator('select#channel').selectOption('7')
+        assert(await page.getByRole('heading', { name: 'Browser TV' }).evaluate(heading =>
+            Boolean(heading.compareDocumentPosition(document.querySelector('label[for="endpoint"]')) &
+                Node.DOCUMENT_POSITION_FOLLOWING)))
+        assert.equal(await page.getByLabel('URL to play:').count(), 1)
         const urlInput = page.locator('input[readonly]').last()
         assert.equal(await urlInput.inputValue(), `${origin}/video?channel=7`)
         assert.equal(await page.locator('a.player-button').getAttribute('href'), './media-player/7.m3u')
@@ -805,10 +838,15 @@ async function run() {
         await breakSettings.getByLabel('Enable scheduled breaks').uncheck()
         await breakSettings.getByRole('button', { name: 'Save break settings' }).click()
         await breakSettings.getByRole('status').getByText('Scheduled breaks disabled.').waitFor()
-        await recoverEditor.getByRole('button', { name: 'EPG', exact: true }).click()
-        await recoverEditor.getByText('Generated channel', { exact: true }).click()
+        await recoverEditor.getByRole('button', { name: 'Generated TV', exact: true }).press('Enter')
         const generatedSettings = recoverEditor.getByRole('form', { name: 'Generated channel' })
+        await generatedSettings.waitFor()
+        const writesBeforeGenerated = writes.length
         assert(await generatedSettings.locator('option[value=sports]').isDisabled())
+        await generatedSettings.getByLabel('Source', { exact: true }).selectOption('guide')
+        await generatedSettings.getByRole('button', { name: 'Save channel source' }).click()
+        await generatedSettings.getByRole('status').getByText('Generated channel saved.').waitFor()
+        assert.equal(channels.get(7)._generatedChannel.type, 'guide')
         await generatedSettings.getByLabel('Source', { exact: true }).selectOption('weather')
         await generatedSettings.getByRole('button', { name: 'Add forecast location' }).click()
         await generatedSettings.getByLabel('Location name').fill('Synthetic location')
@@ -822,6 +860,7 @@ async function run() {
         await generatedSettings.getByLabel('Source', { exact: true }).selectOption('')
         await generatedSettings.getByRole('button', { name: 'Save channel source' }).click()
         await generatedSettings.getByRole('status').getByText('Saved programming restored.').waitFor()
+        assert.equal(writes.length, writesBeforeGenerated)
         await page.setViewportSize({ width: 1280, height: 720 })
         await recoverEditor.getByRole('button', { name: 'Properties', exact: true }).click()
         await recoverEditor.locator('#channelName').fill('Browser-only synthetic draft')
@@ -1088,7 +1127,8 @@ async function run() {
         await composer.getByLabel('Text 1', { exact: true }).fill('Now broadcasting')
         const trackInput = composer.getByLabel('Upload audio')
         for (const name of ['First.wav', 'Second.wav']) {
-            await trackInput.setInputFiles({ name, mimeType: 'audio/wav', buffer: Buffer.from('synthetic') })
+            await trackInput.setInputFiles({ name, mimeType: 'audio/wav',
+                buffer: name === 'Second.wav' ? Buffer.alloc(10 * 1024 * 1024) : Buffer.from('synthetic') })
             await composer.getByRole('button', { name, exact: true }).waitFor()
         }
         await composer.getByRole('button', { name: 'Reorder Second.wav' }).press('Enter')
@@ -1097,7 +1137,20 @@ async function run() {
         assert.equal(await composer.locator('.filler-grip').first().getAttribute('aria-label'), 'Reorder Second.wav')
         assert.equal(await composer.locator('.filler-track').first().getByRole('button', { name: 'Remove Second.wav' }).count(), 1)
         const track = composer.locator('.filler-track').first()
-        await track.getByLabel('Start (s)', { exact: true }).fill('0.075')
+        await track.getByLabel('Start (s)', { exact: true }).fill('188')
+        await track.getByLabel('End (s)', { exact: true }).fill('189')
+        await page.evaluate(() => {
+            const NativeAudio = window.Audio
+            window.Audio = class extends NativeAudio {
+                constructor(url) {
+                    super(url)
+                    this.addEventListener('playing', () => { window.fillerAudioStart = this.currentTime })
+                }
+            }
+        })
+        await track.getByRole('button', { name: 'Play selection from Second.wav' }).click()
+        await page.waitForFunction(() => window.fillerAudioStart >= 188 && window.fillerAudioStart < 189)
+        await track.getByRole('button', { name: 'Play selection from Second.wav' }).waitFor()
         for (const name of ['First.wav', 'Second.wav']) {
             await composer.getByRole('button', { name, exact: true, expanded: true }).click()
         }
@@ -1134,7 +1187,8 @@ async function run() {
         await composer.getByLabel('When the audio runs out').selectOption('loop')
         await composer.getByRole('button', { name: 'Queue render' }).click()
         await composer.getByRole('button', { name: 'Watch clip' }).waitFor()
-        assert.deepEqual(generatorJobs[0].tracks.map(item => [item.id, item.start]), [['clip-2', 75], ['clip-1', 0]])
+        assert.deepEqual(generatorJobs[0].tracks.map(item => [item.id, item.start, item.end]),
+            [['clip-2', 188000, 189000], ['clip-1', 0, 1275]])
         if (process.env.FILLER_CLIP_FIXTURE_PATH) {
             await composer.getByRole('button', { name: 'Watch clip' }).click()
             const video = page.locator('.filler-video-dialog video')
@@ -1146,6 +1200,36 @@ async function run() {
         }
         await page.setViewportSize({ width: 320, height: 720 })
         await assertFits(page)
+        await page.goto(`${origin}/#!/channels`)
+        await page.getByRole('button', { name: 'Create channel' }).click()
+        await editor.locator('#channelNumber').fill('37')
+        await editor.locator('#channelName').fill('Synthetic Guide Channel')
+        await editor.getByRole('button', { name: 'Generated TV', exact: true }).press('Enter')
+        const generatedForm = editor.getByRole('form', { name: 'Generated channel' })
+        assert.equal(await generatedForm.getByLabel('Source', { exact: true }).inputValue(), 'guide')
+        await assertFits(page)
+        await generatedForm.getByRole('button', { name: 'Add generated channel' }).press('Enter')
+        await page.getByRole('button', { name: 'Synthetic Guide Channel', exact: true }).waitFor()
+        assert.deepEqual(channels.get(37)._generatedChannel, { type: 'guide' })
+        await page.getByRole('button', { name: 'Create channel' }).click()
+        await editor.locator('#channelNumber').fill('38')
+        await editor.locator('#channelName').fill('Synthetic Weather Channel')
+        await editor.getByRole('button', { name: 'Generated TV', exact: true }).press('Enter')
+        assert.equal(await generatedForm.getByRole('option', { name: 'Sports (unavailable)' }).isDisabled(), true)
+        await generatedForm.getByLabel('Source', { exact: true }).selectOption('weather')
+        await generatedForm.getByRole('button', { name: 'Add forecast location' }).press('Enter')
+        await generatedForm.getByLabel('Location name').fill('Synthetic forecast')
+        await generatedForm.getByLabel('Latitude').fill('40')
+        await generatedForm.getByLabel('Longitude').fill('-75')
+        await generatedForm.getByRole('button', { name: 'Add generated channel' }).press('Enter')
+        await page.getByRole('button', { name: 'Synthetic Weather Channel', exact: true }).waitFor()
+        assert.deepEqual(channels.get(38)._generatedChannel, { type: 'weather',
+            locations: [{ name: 'Synthetic forecast', latitude: 40, longitude: -75 }] })
+        await page.goto(`${origin}/#!/player`)
+        for (const number of ['37', '38']) {
+            await page.getByLabel('Channel:', { exact: true }).selectOption(number)
+            assert.equal(await page.getByRole('button', { name: 'Watch in browser' }).isEnabled(), true)
+        }
         if (process.env.BROWSER_TV_FIXTURE_PATH) {
             await page.goto(`${origin}/#!/player`)
             await page.getByLabel('Channel:', { exact: true }).selectOption('7')

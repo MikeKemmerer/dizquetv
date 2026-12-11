@@ -1,10 +1,10 @@
 const { h, onMounted, reactive } = require('vue')
 
 module.exports = {
-    props: ['number', 'identity', 'dizquetv'],
+    props: ['number', 'identity', 'dizquetv', 'create'],
     emits: ['saved'],
     setup(props, { emit }) {
-        const draft = reactive({ ready: false, saving: false, type: '', visual: 'waveform', profile: '', playlist: '',
+        const draft = reactive({ ready: Boolean(props.create), saving: false, type: props.create ? 'guide' : '', visual: 'waveform', profile: '', playlist: '',
             profiles: [], playlists: [], locations: [], provider: '', error: '', status: '' })
         let next = 0, request = 0
         const prefix = `generated-channel-${props.number}`
@@ -29,10 +29,13 @@ module.exports = {
         }
         onMounted(async () => {
             try {
-                const snapshot = await props.dizquetv.getChannelEditor(props.number)
-                if (!snapshot.channel || snapshot.revision !== props.identity.revision || snapshot.id !== props.identity.id ||
-                    snapshot.instance !== props.identity.instance) throw new Error('Reopen the channel to load the latest settings.')
-                const saved = snapshot.channel._generatedChannel
+                let saved
+                if (!props.create) {
+                    const snapshot = await props.dizquetv.getChannelEditor(props.number)
+                    if (!snapshot.channel || snapshot.revision !== props.identity.revision || snapshot.id !== props.identity.id ||
+                        snapshot.instance !== props.identity.instance) throw new Error('Reopen the channel to load the latest settings.')
+                    saved = snapshot.channel._generatedChannel
+                }
                 if (saved) {
                     draft.type = saved.type
                     draft.visual = saved.visual || 'waveform'
@@ -71,10 +74,14 @@ module.exports = {
             const expected = { ...props.identity }
             draft.saving = true
             try {
+                if (props.create) {
+                    await props.create(definition)
+                    return
+                }
                 const saved = await props.dizquetv.saveGeneratedChannel(props.number, expected, definition)
                 emit('saved', saved.revision, expected.revision)
                 draft.status = definition ? 'Generated channel saved.' : 'Saved programming restored.'
-            } catch (error) { draft.error = error.data?.error || 'Could not save. Your edits are unchanged.' }
+            } catch (error) { draft.error = error.data?.error || error.message || 'Could not save. Your edits are unchanged.' }
             finally { draft.saving = false }
         }
         const field = (tag, name, label, value, set, attrs = {}, children) => {
@@ -87,14 +94,14 @@ module.exports = {
         }
         const option = (value, label, attrs) => h('option', { value, ...attrs }, label)
         const coordinates = max => ({ type: 'number', min: -max, max, step: 'any', required: true })
-        return () => h('details', { class: 'mt-3' }, [
-            h('summary', 'Generated channel'),
+        return () => h('div', { onInput: event => event.stopPropagation(), onChange: event => event.stopPropagation() }, [
             h('form', { 'aria-label': 'Generated channel', onSubmit: save }, [
-                h('p', 'Choose what airs on this channel. Switching back to saved programming restores the existing lineup.'),
+                h('p', props.create ? 'Set the name and number in Properties, then choose a source. No programs are required.'
+                    : 'Choose what airs on this channel. Switching back to saved programming restores the existing lineup.'),
                 h('fieldset', { disabled: !draft.ready || draft.saving }, [
                     h('legend', { class: 'h6' }, 'Channel source'),
                     field('select', 'type', 'Source', draft.type, value => { draft.type = value }, {}, [
-                        option('', 'Saved programming'), option('guide', 'Scrolling guide'),
+                        props.create ? null : option('', 'Saved programming'), option('guide', 'Scrolling guide'),
                         option('weather', 'US weather'), option('music', 'Plex music'),
                         option('sports', 'Sports (unavailable)', { disabled: true }),
                     ]),
@@ -128,7 +135,8 @@ module.exports = {
                     ] : null,
                     draft.type === 'music' ? field('select', 'display', 'Music display', draft.visual, value => { draft.visual = value },
                         {}, [option('artwork', 'Album artwork'), option('waveform', 'Waveform'), option('black', 'Black screen')]) : null,
-                    h('button', { type: 'submit', class: 'btn btn-primary' }, draft.saving ? 'Saving channel source' : 'Save channel source'),
+                    h('button', { type: 'submit', class: 'btn btn-primary' }, draft.saving ? 'Saving channel source'
+                        : props.create ? 'Add generated channel' : 'Save channel source'),
                 ]),
                 h('p', { class: 'text-danger', 'aria-live': 'polite' }, draft.error),
                 h('p', { role: 'status' }, draft.status),
