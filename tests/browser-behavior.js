@@ -146,6 +146,18 @@ async function run() {
                     return send(200, { revision: `revision-${writes.length}-${externalRevision}` })
                 }
                 if (pathname === '/api/generated-channels/music') return send(200, [])
+                if (pathname === '/api/generated-channels/weather/locations' && req.method === 'POST') {
+                    let body = ''
+                    for await (const chunk of req) body += chunk
+                    const { query } = JSON.parse(body)
+                    if (query === 'Offline') return send(502, { error: 'Location lookup is unavailable. Try again or enter coordinates manually.' })
+                    if (query === 'Springfield') return send(200, [
+                        { name: 'Springfield, Illinois', latitude: 39.8, longitude: -89.6 },
+                        { name: 'Springfield, Missouri', latitude: 37.2, longitude: -93.3 },
+                    ])
+                    if (query === '02108') return send(200, [{ name: 'Boston, Massachusetts', latitude: 42.36, longitude: -71.06 }])
+                    return send(200, [])
+                }
                 if (editorPath) {
                     const number = Number(editorPath[1]), channel = channels.get(number) || null
                     return send(200, { channel, id: channel ? `synthetic-${number}` : null,
@@ -848,7 +860,14 @@ async function run() {
         await generatedSettings.getByRole('status').getByText('Generated channel saved.').waitFor()
         assert.equal(channels.get(7)._generatedChannel.type, 'guide')
         await generatedSettings.getByLabel('Source', { exact: true }).selectOption('weather')
-        await generatedSettings.getByRole('button', { name: 'Add forecast location' }).click()
+        await generatedSettings.getByLabel('US city or ZIP code').fill('Offline')
+        const [failedLookup] = await Promise.all([
+            page.waitForResponse(response => response.url().endsWith('/api/generated-channels/weather/locations')),
+            generatedSettings.getByRole('button', { name: 'Find locations' }).click(),
+        ])
+        assert.equal(failedLookup.status(), 502)
+        await generatedSettings.getByText('Location lookup is unavailable.', { exact: false }).waitFor()
+        await generatedSettings.getByRole('button', { name: 'Enter coordinates manually' }).click()
         await generatedSettings.getByLabel('Location name').fill('Synthetic location')
         await generatedSettings.getByLabel('Latitude').fill('40')
         await generatedSettings.getByLabel('Longitude').fill('-75')
@@ -1217,14 +1236,36 @@ async function run() {
         await editor.getByRole('button', { name: 'Generated TV', exact: true }).press('Enter')
         assert.equal(await generatedForm.getByRole('option', { name: 'Sports (unavailable)' }).isDisabled(), true)
         await generatedForm.getByLabel('Source', { exact: true }).selectOption('weather')
-        await generatedForm.getByRole('button', { name: 'Add forecast location' }).press('Enter')
-        await generatedForm.getByLabel('Location name').fill('Synthetic forecast')
-        await generatedForm.getByLabel('Latitude').fill('40')
-        await generatedForm.getByLabel('Longitude').fill('-75')
+        const query = generatedForm.getByLabel('US city or ZIP code')
+        let respond
+        const delayed = new Promise(resolve => { respond = resolve })
+        await page.route('**/api/generated-channels/weather/locations', route => {
+            respond(route)
+        }, { times: 1 })
+        await query.fill('Portland')
+        await query.press('Enter')
+        const staleRequest = await delayed
+        assert.equal(await generatedForm.getByRole('button', { name: 'Searching locations' }).getAttribute('aria-disabled'), 'true')
+        await query.fill('No matches')
+        await staleRequest.fulfill({ json: [{ name: 'Portland, Maine', latitude: 43.66, longitude: -70.25 }] })
+        await query.press('Enter')
+        await generatedForm.getByText('No matches.', { exact: false }).waitFor()
+        assert.equal(await generatedForm.getByRole('button', { name: 'Add Portland, Maine' }).count(), 0)
+        await query.fill('Springfield')
+        await query.press('Enter')
+        await generatedForm.getByRole('button', { name: 'Add Springfield, Missouri', exact: true }).waitFor()
+        await generatedForm.getByRole('button', { name: 'Add Springfield, Illinois', exact: true }).press('Enter')
+        assert(await query.evaluate(input => input === document.activeElement))
+        assert(!channels.has(38), 'A lookup or selection unexpectedly saved the channel')
+        await query.fill('02108')
+        await query.press('Enter')
+        await generatedForm.getByRole('button', { name: 'Add Boston, Massachusetts', exact: true }).press('Space')
+        assert(await generatedForm.evaluate(element => element.scrollWidth <= element.clientWidth + 1))
         await generatedForm.getByRole('button', { name: 'Add generated channel' }).press('Enter')
         await page.getByRole('button', { name: 'Synthetic Weather Channel', exact: true }).waitFor()
         assert.deepEqual(channels.get(38)._generatedChannel, { type: 'weather',
-            locations: [{ name: 'Synthetic forecast', latitude: 40, longitude: -75 }] })
+            locations: [{ name: 'Springfield, Illinois', latitude: 39.8, longitude: -89.6 },
+                { name: 'Boston, Massachusetts', latitude: 42.36, longitude: -71.06 }] })
         await page.goto(`${origin}/#!/player`)
         for (const number of ['37', '38']) {
             await page.getByLabel('Channel:', { exact: true }).selectOption(number)

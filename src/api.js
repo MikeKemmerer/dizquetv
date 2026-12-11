@@ -321,6 +321,23 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
     });
     const sourceEditorLimit = rateLimit({ windowMs: 60000, max: 30, standardHeaders: true, legacyHeaders: false,
       message: { error: 'SOURCE_RATE_LIMITED' } });
+    const weatherLookupLimit = rateLimit({ windowMs: 60000, max: 12, standardHeaders: true, legacyHeaders: false,
+      message: { error: 'Too many location searches. Try again in a minute.' } });
+    router.post('/api/generated-channels/weather/locations', (_req, res, next) => {
+      res.set('Cache-Control', 'no-store');
+      next();
+    }, weatherLookupLimit, async (req, res) => {
+      if (!sourceServices.weatherLocations) return res.status(503).json({ error: 'Location lookup is unavailable. You can enter coordinates manually.' });
+      try {
+        return res.json(await sourceServices.weatherLocations(req.body?.query));
+      } catch (error) {
+        if (error.code === 'WEATHER_LOOKUP_INPUT') return res.status(400).json({ error: error.message });
+        if (error.code === 'WEATHER_LOOKUP_BUSY') {
+          return res.status(429).set('Retry-After', '5').json({ error: 'Location lookup is busy. Try again shortly.' });
+        }
+        return res.status(502).json({ error: 'Location lookup is unavailable. Try again or enter coordinates manually.' });
+      }
+    });
     router.get('/api/generated-channels/music', sourceEditorLimit, async (req, res) => {
       res.set('Cache-Control', 'no-store');
       const music = sourceServices.generatedChannels?.music;

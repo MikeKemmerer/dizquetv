@@ -39,7 +39,7 @@ const fillerGeneratorRouter = require('./src/services/filler-generator-api');
 const { HardBreakSchedule } = require('./src/services/hard-break-schedule');
 const { GeneratedChannels } = require('./src/services/generated-channel');
 const { generatedMusic } = require('./src/services/generated-music');
-const { weatherForecast } = require('./src/services/weather-forecast');
+const { weatherForecast, weatherLocations } = require('./src/services/weather-forecast');
 const { browserTv } = require('./src/services/browser-tv');
 
 const onShutdown = require("node-graceful-shutdown").onShutdown;
@@ -169,6 +169,7 @@ const generatedChannels = new GeneratedChannels({
     music: generatedMusic(plexServerDB),
 });
 sourceServices.generatedChannels = generatedChannels;
+sourceServices.weatherLocations = weatherLocations();
 channelService.on('channel-update', ({ channelNumber, channel }) => {
     const job = generatedChannels.active.get(Number(channelNumber));
     if (job && job.revision !== channel?._revision) generatedChannels.stop(job);

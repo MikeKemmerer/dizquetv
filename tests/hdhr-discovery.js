@@ -184,7 +184,7 @@ function loadIndex(autoDiscovery, ssdp, source = {}) {
             constructor() { this.active = new Map(); }
             shutdown() {}
         } },
-        './src/services/weather-forecast': { weatherForecast: () => ({}) },
+        './src/services/weather-forecast': { weatherForecast: () => ({}), weatherLocations: () => async () => [] },
         './src/services/generated-music': { generatedMusic: () => ({}) },
         './src/services/filler-generator': {FillerGenerator: class {
             constructor() { fillerGenerator = this; }

@@ -1,4 +1,4 @@
-const { h, onMounted, reactive } = require('vue')
+const { h, onBeforeUnmount, onMounted, reactive, ref, useId } = require('vue')
 
 module.exports = {
     props: ['number', 'identity', 'dizquetv', 'create'],
@@ -7,8 +7,48 @@ module.exports = {
         const draft = reactive({ ready: Boolean(props.create), saving: false, type: props.create ? 'guide' : '', visual: 'waveform', profile: '', playlist: '',
             profiles: [], playlists: [], locations: [], provider: '', error: '', status: '' })
         let next = 0, request = 0
-        const prefix = `generated-channel-${props.number}`
+        const prefix = `generated-channel-${useId()}`
         const locationRow = fields => ({ id: next++, name: '', latitude: '', longitude: '', ...fields })
+        const searchId = `${prefix}-location-search`
+        const searchInput = ref(null)
+        const lookup = reactive({ query: '', pending: false, results: [], status: '' })
+        let lookupAttempt = 0
+        function resetLookup() {
+            lookupAttempt++
+            lookup.pending = false
+            lookup.results = []
+            lookup.status = ''
+        }
+        onBeforeUnmount(resetLookup)
+        async function searchLocations(event) {
+            event.preventDefault()
+            if (lookup.pending || draft.saving || draft.locations.length >= 8) return
+            const attempt = ++lookupAttempt
+            lookup.pending = true
+            lookup.results = []
+            lookup.status = 'Searching for forecast locations.'
+            try {
+                const results = await props.dizquetv.searchWeatherLocations(lookup.query.trim())
+                if (attempt !== lookupAttempt) return
+                lookup.results = results
+                lookup.status = results.length ? `Choose from ${results.length} ${results.length === 1 ? 'match' : 'matches'}.`
+                    : 'No matches. Try another city or ZIP code, or enter coordinates manually.'
+            } catch (error) {
+                if (attempt === lookupAttempt) lookup.status = error.data?.error ||
+                    'Location lookup is unavailable. Try again or enter coordinates manually.'
+            } finally {
+                if (attempt === lookupAttempt) lookup.pending = false
+            }
+        }
+        function addFoundLocation(result) {
+            if (draft.locations.length >= 8) return
+            draft.locations.push(locationRow(result))
+            draft.error = ''
+            lookup.query = ''
+            resetLookup()
+            lookup.status = `Added ${result.name}.`
+            searchInput.value?.focus()
+        }
         async function playlists(profile, selected = '') {
             const attempt = ++request
             draft.profile = profile
@@ -95,18 +135,48 @@ module.exports = {
         const option = (value, label, attrs) => h('option', { value, ...attrs }, label)
         const coordinates = max => ({ type: 'number', min: -max, max, step: 'any', required: true })
         return () => h('div', { onInput: event => event.stopPropagation(), onChange: event => event.stopPropagation() }, [
+            draft.type === 'weather' ? h('form', { id: searchId, onSubmit: searchLocations }) : null,
             h('form', { 'aria-label': 'Generated channel', onSubmit: save }, [
                 h('p', props.create ? 'Set the name and number in Properties, then choose a source. No programs are required.'
                     : 'Choose what airs on this channel. Switching back to saved programming restores the existing lineup.'),
                 h('fieldset', { disabled: !draft.ready || draft.saving }, [
                     h('legend', { class: 'h6' }, 'Channel source'),
-                    field('select', 'type', 'Source', draft.type, value => { draft.type = value }, {}, [
+                    field('select', 'type', 'Source', draft.type, value => {
+                        draft.type = value
+                        lookup.query = ''
+                        resetLookup()
+                    }, {}, [
                         props.create ? null : option('', 'Saved programming'), option('guide', 'Scrolling guide'),
                         option('weather', 'US weather'), option('music', 'Plex music'),
                         option('sports', 'Sports (unavailable)', { disabled: true }),
                     ]),
                     h('p', 'Sports is unavailable because no supported, authorized sports feed is configured.'),
                     draft.type === 'weather' ? [
+                        h('search', { 'aria-label': 'Forecast location lookup', class: 'mb-3' }, [
+                            field('input', 'city-or-zip', 'US city or ZIP code', lookup.query, value => {
+                                lookup.query = value
+                                resetLookup()
+                            }, { form: searchId, ref: searchInput, type: 'search', required: true, minlength: 2,
+                                maxlength: 80, enterkeyhint: 'search', 'aria-describedby': `${searchId}-help` }),
+                            h('button', { type: 'submit', form: searchId, class: 'btn btn-outline-secondary',
+                                'aria-disabled': lookup.pending || draft.locations.length >= 8 ? 'true' : undefined },
+                            lookup.pending ? 'Searching locations' : 'Find locations'),
+                            h('p', { id: `${searchId}-help`, class: 'mt-2 mb-2' }, [
+                                'Search sends the city or ZIP code to ',
+                                h('a', { href: 'https://open-meteo.com/en/docs/geocoding-api', target: '_blank', rel: 'noreferrer' }, 'Open-Meteo'),
+                                ' (',
+                                h('a', { href: 'https://www.geonames.org/', target: '_blank', rel: 'noreferrer' }, 'GeoNames'),
+                                ' data).',
+                            ]),
+                            h('p', { role: 'status', class: 'mb-2' }, draft.locations.length === 8
+                                ? 'All 8 locations are filled. Remove one to add another.' : lookup.status),
+                            lookup.results.length ? h('ul', { class: 'list-unstyled' }, lookup.results.map(result =>
+                                h('li', { key: `${result.name}:${result.latitude}:${result.longitude}`, class: 'mb-2' }, [
+                                    h('button', { type: 'button', class: 'btn btn-outline-secondary',
+                                        disabled: draft.locations.length >= 8, onClick: () => addFoundLocation(result) },
+                                    `Add ${result.name}`),
+                                ]))) : null,
+                        ]),
                         ...draft.locations.map((location, index) => h('fieldset', { key: location.id, class: 'mb-3' }, [
                             h('legend', { class: 'h6' }, `Location ${index + 1}`),
                             field('input', `name-${location.id}`, 'Location name', location.name,
@@ -119,7 +189,7 @@ module.exports = {
                                 onClick: () => draft.locations.splice(index, 1) }, `Remove location ${index + 1}`),
                         ])),
                         h('button', { type: 'button', class: 'btn btn-outline-secondary mb-3', disabled: draft.locations.length >= 8,
-                            onClick: () => draft.locations.push(locationRow()) }, 'Add forecast location'),
+                            onClick: () => draft.locations.push(locationRow()) }, 'Enter coordinates manually'),
                     ] : null,
                     draft.type ? [
                         field('select', 'profile', draft.type === 'music' ? 'Linked Plex profile' : 'Background music profile (optional)',
