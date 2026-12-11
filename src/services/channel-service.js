@@ -168,6 +168,10 @@ class ChannelService extends events.EventEmitter {
             previousChannel = existing == null ? null : JSON.parse(JSON.stringify(existing));
         }
         let channel = cleanUpChannel(channelJson);
+        if (options?.generatedState && !channel.programs.length) {
+            channel.duration = 24 * 60 * 60 * 1000;
+            channel.programs = [{ isOffline: true, duration: channel.duration }];
+        }
         delete channel._originalChannelNumber;
         let ignoreOnDemand = true;
         if (
@@ -185,6 +189,7 @@ class ChannelService extends events.EventEmitter {
                 originalNumber: options && options.atomicRenumber ? originalNumber : number,
                 expected: options && options.expected,
                 runtime: options && options.ignoreOnDemand === true,
+                ...(options?.generatedState ? { generatedState: options.generatedState } : {}),
                 ...configuration,
             });
         } else await this.channelDB.saveChannel( number, channel );

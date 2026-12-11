@@ -368,16 +368,40 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
         return recoveryError(res, error);
       }
     });
-    router.put('/api/channel-editor', (req, res, next) => req.body?.sourceEdits === undefined
+    router.put('/api/channel-editor', (req, res, next) => req.body?.sourceEdits === undefined && req.body?.generatedDefinition === undefined
       ? next() : sourceEditorLimit(req, res, next), async (req, res) => {
+      const { channel, expected, sourceEdits, generatedDefinition } = req.body || {};
+      if (!channelService.recovery) return res.sendStatus(503);
+      if (!channel || !expected || typeof expected.instance !== 'string' ||
+          !Object.prototype.hasOwnProperty.call(expected, 'revision') ||
+          !Object.prototype.hasOwnProperty.call(expected, 'id')) return res.sendStatus(400);
+      let generatedState;
+      if (generatedDefinition !== undefined) {
+        res.set('Cache-Control', 'no-store');
+        if (!sourceServices.generatedChannels) return res.sendStatus(503);
+        if (!generatedDefinition || expected.id !== null || expected.revision !== null || expected.recoveryId ||
+            channel._originalChannelNumber !== undefined || sourceEdits !== undefined ||
+            !Array.isArray(channel.programs) || !Array.isArray(channel.fallback)) return res.sendStatus(400);
+        try {
+          if (typeof channel.name !== 'string' || !channel.name.trim()) throw new RangeError('Enter a channel name.');
+          if (!/^[1-9]\d{0,8}$/.test(String(channel.number))) {
+            throw new RangeError('Choose a channel number from 1 to 999999999 for Browser TV.');
+          }
+          if (channel.onDemand?.isOnDemand) throw new RangeError('Turn off on-demand mode before creating a generated channel.');
+          if (db['ffmpeg-settings'].find()[0].enableFFMPEGTranscoding !== true) {
+            throw new RangeError('Generated channels require FFmpeg transcoding.');
+          }
+          generatedState = await configureGenerated(generatedDefinition, sourceServices.generatedChannels.music);
+        } catch (error) {
+          if (error instanceof RangeError) return res.status(400).json({ error: error.message });
+          if (error.code?.startsWith('FILLER_PLEX_')) return res.status(502).json({ error: 'The linked Plex playlist is unavailable.' });
+          return recoveryError(res, error);
+        }
+      }
       try {
-        if (!channelService.recovery) return res.sendStatus(503);
-        const { channel, expected, sourceEdits } = req.body || {};
-        if (!channel || !expected || typeof expected.instance !== 'string' ||
-            !Object.prototype.hasOwnProperty.call(expected, 'revision') ||
-            !Object.prototype.hasOwnProperty.call(expected, 'id')) return res.sendStatus(400);
         const saved = await channelService.saveChannel(channel.number, channel, {
           allowRenumber: true, atomicRenumber: true, expected,
+          ...(generatedState ? { generatedState } : {}),
           ...(sourceEdits !== undefined ? {
             sourceConfiguration: editorConfiguration(channelService, sourceServices, sourceEdits, expected),
           } : {}),

@@ -542,9 +542,10 @@ Plex connection. When audio runs short, add another track, loop the sequence
 or leave the rest silent. Watch the completed clip before attaching it to a
 filler list. Unlinking does not remove the generated file.
 
-Uploads and Plex downloads are limited to 8 MiB each; soundtrack inputs are
-limited to three minutes each. Staged inputs expire after an hour unless a job
-still needs them. Keep a draft's source files if you want to resume editing
+Uploaded and Plex soundtrack sources can be up to 15 minutes and 64 MiB each
+before trimming; background uploads are limited to 8 MiB. Select a saved Plex
+connection with access to a music library. Staged inputs expire after an hour
+unless a job still needs them. Keep a draft's source files if you want to resume editing
 after a server restart. One render can run at a time, with four more waiting.
 The configured FFmpeg needs `libx264`, AAC and `drawtext` support. Output is
 limited to 32 MiB per clip and 512 MiB for the library; ready clips are not
@@ -563,12 +564,16 @@ it does not override force direct play.
 
 ### Generated channels
 
-On the channel editor's **EPG** tab, replace the broadcast temporarily with
+In **Channels → Create channel**, set a name and number, then open **Generated TV**.
+Choose a source and select **Add generated channel**; you don't need to add a
+program. If the channel has no programming, its saved lineup starts with a Flex
+block. For an existing channel, use **Generated TV → Source** to choose
 scrolling listings, rotating US weather from Weather.gov, or music from an
 authorized linked Plex profile's playlist. The guide and weather modes can
 also use Plex background music without restarting it on visual updates.
 Music channels can show album artwork, a waveform or a black screen. Switching
-back to saved programming restores the existing lineup.
+back to saved programming restores the existing lineup. Use **Save channel source**
+to apply the choice without changing the saved lineup.
 
 Tune generated channels directly through the normal video feed or Browser TV.
 They require FFmpeg with `libx264` and `drawtext`. Audio-only, segmented M3U8
@@ -580,7 +585,8 @@ source is available.
 
 ### Browser TV and media checks
 
-Choose **Watch in browser** on the Player page to use TV mode in a browser
+On **Player**, select a channel and choose **Watch in browser** above the external
+player controls. TV mode requires a browser
 that supports Media Source Extensions and H.264/AAC. The server allows two
 simultaneous browser conversions. Volume, picture fit and shortcut settings
 are local to the browser; burned-in subtitles cannot be turned off here.

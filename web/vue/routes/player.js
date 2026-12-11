@@ -77,7 +77,7 @@ module.exports = {
                 ? h('div', { class: 'loader' })
                 : channelOptions.value.length === 1
                     ? h('input', {
-                        id: 'endpoint',
+                        id: 'channel',
                         class: 'form-control-plaintext',
                         readonly: true,
                         value: 'No channels found.'
@@ -102,24 +102,22 @@ module.exports = {
             const playButton = typeof selectedChannel === 'undefined'
                 ? null
                 : h('div', { class: 'form-group row' }, [
-                    h('div', { class: 'col-sm-2' }, [
+                    h('div', { class: 'col-auto' }, [
                         h('a', {
-                            role: 'button',
                             href: playerHref(endpoint, selectedChannel),
-                            style: { width: '99%' },
-                            title: 'Attempt to play in local media player',
                             class: 'btn btn-primary player-button'
-                        }, [h('span', { class: 'fa fa-play' }, ' Play')])
+                        }, 'Open in external player')
                     ])
                 ])
 
             return h('div', { class: 'container' }, [
                 h('h5', 'Player'),
-                h('p', { class: 'text-small text-info' }, 'Play your channels in a local media player. This is mostly meant for testing purposes and to show what endpoints are available. '),
                 h('div', { class: 'form-group row' }, [
                     h('label', { for: 'channel', class: 'col-form-label col-sm-2' }, 'Channel:'),
                     h('div', { class: 'col' }, [channelSelect])
                 ]),
+                h(BrowserTv, { channels: channelOptions.value, selected: selectedChannel, dizquetv: props.dizquetv }),
+                h('h6', { class: 'mt-3' }, 'External player'),
                 h('div', { class: 'form-group row' }, [
                     h('label', { for: 'endpoint', class: 'col-form-label col-sm-2' }, 'Endpoint:'),
                     h('div', { class: 'col' }, [
@@ -128,10 +126,10 @@ module.exports = {
                     ])
                 ]),
                 h('div', { class: 'form-group row' }, [
-                    h('label', { for: 'endpoint', class: 'col-form-label col-sm-2' }, 'URL to play:'),
+                    h('label', { for: 'player-url', class: 'col-form-label col-sm-2' }, 'URL to play:'),
                     h('div', { class: 'col' }, [
                         h('input', {
-                            id: 'endpoint',
+                            id: 'player-url',
                             readonly: true,
                             class: 'form-control-plaintext',
                             style: { fontFamily: 'monospace' },
@@ -140,7 +138,6 @@ module.exports = {
                     ])
                 ]),
                 playButton,
-                h(BrowserTv, { channels: channelOptions.value, selected: selectedChannel, dizquetv: props.dizquetv })
             ])
         }
     }

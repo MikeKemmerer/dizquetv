@@ -120,6 +120,42 @@ async function run() {
             programs: [{ title: 'Program', duration: 1000 }], fallback: [], onDemand: { isOnDemand: false } }
         assert.equal((await request('/api/channel-editor', 'PUT', { channel, expected: empty })).status, 200)
         const saved = (await request('/api/channel-editor/7')).value
+        const createGenerated = (channel, expected, generatedDefinition, other = {}) =>
+            request('/api/channel-editor', 'PUT', { channel, expected, generatedDefinition, ...other })
+        const guideInput = { ...channel, number: 31, name: 'Synthetic Guide', programs: [] }
+        const guideEmpty = (await request('/api/channel-editor/31')).value
+        const guideDefinition = { type: 'guide' }
+        assert.equal((await createGenerated(guideInput, guideEmpty, { type: 'sports' })).status, 400)
+        assert.equal((await createGenerated(guideInput, guideEmpty, { type: 'weather',
+            locations: [{ name: 'Invalid', latitude: 91, longitude: 0 }] })).status, 400)
+        assert.equal((await createGenerated({ ...guideInput, onDemand: { isOnDemand: true } }, guideEmpty, guideDefinition)).status, 400)
+        assert.equal((await createGenerated(guideInput, guideEmpty, guideDefinition, { sourceEdits: {} })).status, 400)
+        ffmpeg.enableFFMPEGTranscoding = false
+        assert.equal((await createGenerated(guideInput, guideEmpty, guideDefinition)).status, 400)
+        ffmpeg.enableFFMPEGTranscoding = true
+        assert.deepEqual((await request('/api/channel-editor/31')).value, guideEmpty)
+        assert.equal((await createGenerated(guideInput, { ...guideEmpty, instance: 'stale' }, guideDefinition)).status, 409)
+        assert.deepEqual((await request('/api/channel-editor/31')).value, guideEmpty)
+        assert.equal((await createGenerated(guideInput, guideEmpty, guideDefinition)).status, 200)
+        const guide = (await request('/api/channel-editor/31')).value
+        assert.deepEqual(guide.channel._generatedChannel, guideDefinition)
+        assert.deepEqual(guide.channel.programs, [{ isOffline: true, duration: 86400000 }])
+        assert.equal((await createGenerated(guideInput, guideEmpty, guideDefinition)).status, 409)
+        assert.equal((await createGenerated(guideInput, guide, guideDefinition)).status, 400)
+        assert.deepEqual((await request('/api/channel-editor/31')).value, guide)
+        assert.equal((await request('/api/channel-editor/31/generated', 'PUT', { expected: guide, definition: null })).status, 200)
+        assert.deepEqual((await service.getChannel(31)).programs, guide.channel.programs)
+        await service.deleteChannel(31)
+        const weather = { type: 'weather', locations: [{ name: 'Synthetic forecast', latitude: 40, longitude: -75 }] }
+        for (const programs of [[], channel.programs]) {
+            const weatherInput = { ...channel, number: 32, name: 'Synthetic Weather', programs }
+            const expected = (await request('/api/channel-editor/32')).value
+            assert.equal((await createGenerated(weatherInput, expected, weather)).status, 200)
+            const created = (await request('/api/channel-editor/32')).value.channel
+            assert.deepEqual(created._generatedChannel, weather)
+            assert.deepEqual(created.programs, programs.length ? programs : guide.channel.programs)
+            await service.deleteChannel(32)
+        }
         await service.saveChannel(19, { ...channel, number: 19 })
         const settings = '/api/channel-editor/19'
         const base = (await request(settings)).value
