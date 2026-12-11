@@ -1,0 +1,138 @@
+const { h, onMounted, reactive } = require('vue')
+
+module.exports = {
+    props: ['number', 'identity', 'dizquetv'],
+    emits: ['saved'],
+    setup(props, { emit }) {
+        const draft = reactive({ ready: false, saving: false, type: '', visual: 'waveform', profile: '', playlist: '',
+            profiles: [], playlists: [], locations: [], provider: '', error: '', status: '' })
+        let next = 0, request = 0
+        const prefix = `generated-channel-${props.number}`
+        const locationRow = fields => ({ id: next++, name: '', latitude: '', longitude: '', ...fields })
+        async function playlists(profile, selected = '') {
+            const attempt = ++request
+            draft.profile = profile
+            draft.playlist = ''
+            draft.playlists = []
+            draft.provider = ''
+            if (!profile) return
+            try {
+                const items = await props.dizquetv.generatedMusic(profile)
+                if (attempt !== request) return
+                draft.playlists = items
+                if (items.some(item => item.id === selected)) draft.playlist = selected
+                if (!items.length) draft.provider = 'This linked profile has no audio playlists.'
+                else if (selected && !draft.playlist) draft.provider = 'The saved playlist is no longer available. Choose a replacement.'
+            } catch {
+                if (attempt === request) draft.provider = 'Audio playlists are unavailable for this linked profile.'
+            }
+        }
+        onMounted(async () => {
+            try {
+                const snapshot = await props.dizquetv.getChannelEditor(props.number)
+                if (!snapshot.channel || snapshot.revision !== props.identity.revision || snapshot.id !== props.identity.id ||
+                    snapshot.instance !== props.identity.instance) throw new Error('Reopen the channel to load the latest settings.')
+                const saved = snapshot.channel._generatedChannel
+                if (saved) {
+                    draft.type = saved.type
+                    draft.visual = saved.visual || 'waveform'
+                    draft.locations = (saved.locations || []).map(locationRow)
+                    draft.profile = saved.music?.id || ''
+                    draft.playlist = saved.music?.playlist || ''
+                }
+                draft.ready = true
+                try {
+                    draft.profiles = await props.dizquetv.generatedMusic()
+                    if (draft.profile) await playlists(draft.profile, draft.playlist)
+                    else if (!draft.profiles.length) draft.provider = 'Link a Plex profile to use a music playlist.'
+                } catch { draft.provider = 'Linked Plex profiles are unavailable.' }
+            } catch (error) {
+                draft.error = error.message || 'Could not load generated channel settings.'
+            }
+        })
+        async function save(event) {
+            event.preventDefault()
+            if (!draft.ready || draft.saving) return
+            draft.error = draft.status = ''
+            if ((draft.type === 'music' || draft.type && draft.profile) && !draft.playlist) {
+                draft.error = 'Choose a playlist from a linked Plex profile.'
+                return
+            }
+            if (draft.type === 'weather' && !draft.locations.length) {
+                draft.error = 'Add a US forecast location.'
+                return
+            }
+            const definition = draft.type ? { type: draft.type,
+                ...(draft.type === 'music' ? { visual: draft.visual } : {}),
+                ...(draft.type === 'weather' ? { locations: draft.locations.map(({ name, latitude, longitude }) =>
+                    ({ name, latitude: Number(latitude), longitude: Number(longitude) })) } : {}),
+                ...(draft.profile ? { music: { id: draft.profile, playlist: draft.playlist } } : {}),
+            } : null
+            const expected = { ...props.identity }
+            draft.saving = true
+            try {
+                const saved = await props.dizquetv.saveGeneratedChannel(props.number, expected, definition)
+                emit('saved', saved.revision, expected.revision)
+                draft.status = definition ? 'Generated channel saved.' : 'Saved programming restored.'
+            } catch (error) { draft.error = error.data?.error || 'Could not save. Your edits are unchanged.' }
+            finally { draft.saving = false }
+        }
+        const field = (tag, name, label, value, set, attrs = {}, children) => {
+            const id = `${prefix}-${name}`
+            return h('div', { class: 'form-group' }, [
+                h('label', { for: id }, label),
+                h(tag, { id, name, value, class: 'form-control', ...attrs,
+                    [tag === 'select' ? 'onChange' : 'onInput']: event => { draft.error = ''; set(event.target.value) } }, children),
+            ])
+        }
+        const option = (value, label, attrs) => h('option', { value, ...attrs }, label)
+        const coordinates = max => ({ type: 'number', min: -max, max, step: 'any', required: true })
+        return () => h('details', { class: 'mt-3' }, [
+            h('summary', 'Generated channel'),
+            h('form', { 'aria-label': 'Generated channel', onSubmit: save }, [
+                h('p', 'Choose what airs on this channel. Switching back to saved programming restores the existing lineup.'),
+                h('fieldset', { disabled: !draft.ready || draft.saving }, [
+                    h('legend', { class: 'h6' }, 'Channel source'),
+                    field('select', 'type', 'Source', draft.type, value => { draft.type = value }, {}, [
+                        option('', 'Saved programming'), option('guide', 'Scrolling guide'),
+                        option('weather', 'US weather'), option('music', 'Plex music'),
+                        option('sports', 'Sports (unavailable)', { disabled: true }),
+                    ]),
+                    h('p', 'Sports is unavailable because no supported, authorized sports feed is configured.'),
+                    draft.type === 'weather' ? [
+                        ...draft.locations.map((location, index) => h('fieldset', { key: location.id, class: 'mb-3' }, [
+                            h('legend', { class: 'h6' }, `Location ${index + 1}`),
+                            field('input', `name-${location.id}`, 'Location name', location.name,
+                                value => { location.name = value }, { required: true, maxlength: 64 }),
+                            field('input', `lat-${location.id}`, 'Latitude', location.latitude,
+                                value => { location.latitude = value }, coordinates(90)),
+                            field('input', `lon-${location.id}`, 'Longitude', location.longitude,
+                                value => { location.longitude = value }, coordinates(180)),
+                            h('button', { type: 'button', class: 'btn btn-outline-secondary',
+                                onClick: () => draft.locations.splice(index, 1) }, `Remove location ${index + 1}`),
+                        ])),
+                        h('button', { type: 'button', class: 'btn btn-outline-secondary mb-3', disabled: draft.locations.length >= 8,
+                            onClick: () => draft.locations.push(locationRow()) }, 'Add forecast location'),
+                    ] : null,
+                    draft.type ? [
+                        field('select', 'profile', draft.type === 'music' ? 'Linked Plex profile' : 'Background music profile (optional)',
+                            draft.profile, playlists, { required: draft.type === 'music' }, [
+                                option('', draft.type === 'music' ? 'Choose a profile' : 'No background music'),
+                                ...draft.profiles.map(item => option(item.id, item.name)),
+                            ]),
+                        draft.profile ? field('select', 'playlist', 'Audio playlist', draft.playlist,
+                            value => { draft.playlist = value }, { required: true }, [
+                                option('', 'Choose a playlist'), ...draft.playlists.map(item => option(item.id, item.name)),
+                            ]) : null,
+                        h('p', { 'aria-live': 'polite' }, draft.provider),
+                    ] : null,
+                    draft.type === 'music' ? field('select', 'display', 'Music display', draft.visual, value => { draft.visual = value },
+                        {}, [option('artwork', 'Album artwork'), option('waveform', 'Waveform'), option('black', 'Black screen')]) : null,
+                    h('button', { type: 'submit', class: 'btn btn-primary' }, draft.saving ? 'Saving channel source' : 'Save channel source'),
+                ]),
+                h('p', { class: 'text-danger', 'aria-live': 'polite' }, draft.error),
+                h('p', { role: 'status' }, draft.status),
+            ]),
+        ])
+    },
+}

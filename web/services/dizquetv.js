@@ -24,10 +24,24 @@ function createClient(request, defer) {
         getVersion: () => {
             return $http.get('/api/version').then((d) => { return d.data })
         },
+        getNowNext: () => $http.get('/api/guide/now-next').then(response => response.data),
+        checkChannelMedia: (number, offset = 0) => $http({
+            method: 'POST', url: `/api/channel-editor/${encodeURIComponent(number)}/media-check`,
+            data: toJson({ offset }), headers: { 'Content-Type': 'application/json' },
+        }).then(response => response.data),
         getInstanceInfo: () => $http.get('/api/instance').then(d => d.data),
         removeDeletedChannelRecovery: id => $http.delete(`/api/channel-recovery/${encodeURIComponent(id)}`).then(d => d.data),
         getVersionUpdates: refresh => $http.get(`/api/version/updates${refresh ? '?refresh=1' : ''}`).then(d => d.data),
         getChannelEditor: number => $http.get(`/api/channel-editor/${number}`).then(d => d.data),
+        generatedMusic: profile => $http.get(`/api/generated-channels/music${profile ? `?profile=${encodeURIComponent(profile)}` : ''}`).then(d => d.data),
+        saveGeneratedChannel: (number, expected, definition) => $http({
+            method: 'PUT', url: `/api/channel-editor/${encodeURIComponent(number)}/generated`,
+            data: toJson({ expected, definition }), headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        }).then(d => d.data),
+        saveHardBreaks: (number, expected, rules) => $http({
+            method: 'PUT', url: `/api/channel-editor/${encodeURIComponent(number)}/hard-breaks`,
+            data: toJson({ expected, rules }), headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        }).then(d => d.data),
         getFillerDecision: number => $http.get(`/api/channel-editor/${encodeURIComponent(number)}/filler-decision`).then(d => d.data),
         saveChannelEditor: (channel, expected, sourceEdits) => $http({
             method: 'PUT', url: '/api/channel-editor', data: toJson({ channel, expected, sourceEdits }),
@@ -245,15 +259,16 @@ function createClient(request, defer) {
 
         getFiller: async (id) => {
             let f = await $http.get(`/api/filler/${id}`);
-            return f.data;
+            const revision = f.headers?.['x-filler-revision'];
+            return revision ? { ...f.data, revision } : f.data;
         },
 
-        updateFiller: async(id, filler) => {
+        updateFiller: async(id, filler, revision) => {
             return (await $http({
                 method: "POST",
                 url : `/api/filler/${id}`,
                 data: toJson(filler),
-                headers: { 'Content-Type': 'application/json; charset=utf-8' }
+                headers: { 'Content-Type': 'application/json; charset=utf-8', ...(revision ? { 'X-Filler-Revision': revision } : {}) }
             }) ).data;
         },
 

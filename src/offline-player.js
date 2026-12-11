@@ -36,10 +36,10 @@ class OfflinePlayer {
             let emitter = new EventEmitter();
             let ffmpeg = this.ffmpeg;
             let lineupItem = this.context.lineupItem;
-            let duration = lineupItem.streamDuration - lineupItem.start;
+            let duration = lineupItem.exactBounds ? lineupItem.streamDuration : lineupItem.streamDuration - lineupItem.start;
             let ff;
             if (this.error) {
-                ff = await ffmpeg.spawnError(duration);
+                ff = lineupItem.exactBounds ? await ffmpeg.spawnError('oops', 'oops', duration) : await ffmpeg.spawnError(duration);
             } else {
                 ff = await ffmpeg.spawnOffline(duration);
             }

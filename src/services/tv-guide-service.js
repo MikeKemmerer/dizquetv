@@ -2,13 +2,15 @@ const events = require('events')
 const constants = require("../constants");
 const  FALLBACK_ICON = "https://raw.githubusercontent.com/vexorain/dizquetv/main/resources/dizquetv.png";
 const throttle = require('./throttle');
+const { canReadHardBreaks, projectHardBreaks } = require('./hard-break-schedule');
+const { MAX_HORIZON } = require('./hard-break-timeline');
 
 class TVGuideService extends events.EventEmitter
 {
     /****
      *
      **/
-    constructor(xmltv, db, cacheImageService, eventService, i18next) {
+    constructor(xmltv, db, cacheImageService, eventService, i18next, { hardBreaks = false } = {}) {
         super();
         this.cached = null;
         this.lastUpdate = 0;
@@ -22,6 +24,8 @@ class TVGuideService extends events.EventEmitter
         this.eventService = eventService;
         this._throttle = throttle;
         this.i18next = i18next;
+        this.hardBreaks = hardBreaks;
+        this.breakProjections = new Map();
     }
 
     async get() {
@@ -172,13 +176,54 @@ class TVGuideService extends events.EventEmitter
         }
     }
 
+    getHardBreakPlaying(channel, t) {
+        if (channel.onDemand?.isOnDemand && channel._hardBreaks.clock?.running === false) {
+            return { index: -1, start: t, program: {
+                exactGuide: true, guideFlex: true, duration: Math.max(1, this.currentLimit - t),
+            } };
+        }
+        const spans = this.breakProjections.get(channel.number) || [];
+        let lo = 0, hi = spans.length;
+        while (lo < hi) {
+            const mid = Math.floor((lo + hi) / 2);
+            if (spans[mid].start + spans[mid].duration <= t) lo = mid + 1;
+            else hi = mid;
+        }
+        const span = spans[lo];
+        if (!span || span.start > t) {
+            const duration = Math.max(1, (span?.start ?? this.currentLimit) - t);
+            const start = Date.parse(channel.startTime);
+            const beforeStart = start > t && start === channel._hardBreaks.clock?.at;
+            return { index: -1, start: t, program: {
+                exactGuide: true, duration: beforeStart ? Math.min(duration, start - t) : duration,
+                guideFlex: beforeStart, showTitle: 'Schedule unavailable',
+            } };
+        }
+        const program = span.kind === 'break'
+            ? { showTitle: 'Scheduled Break', icon: channel.icon }
+            : span.kind === 'hold' ? { isOffline: true, duration: span.duration } : channel.programs[span.index];
+        return { index: span.index ?? -1, start: span.start, program: {
+            ...program, exactGuide: true, duration: span.duration,
+            guideFlex: span.kind !== 'break' && isProgramFlex(program, channel),
+        } };
+    }
+
     async getChannelPlaying(channel, previousKnown, t, depth) {
+        if (channel._generatedChannel) {
+            return { index: -1, start: t, program: {
+                showTitle: channel.name, icon: channel.icon, exactGuide: true,
+                duration: Math.max(1000, this.currentLimit - t),
+            } };
+        }
         if (typeof(depth) === 'undefined') {
             depth = [];
         }
         let playing = {};
-        if (
+        if (this.hardBreaks && channel._hardBreaks) {
+            playing = this.getHardBreakPlaying(channel, t);
+        } else if (
             (typeof(previousKnown) !== 'undefined')
+             && !previousKnown.program.exactGuide
              && (previousKnown.index !== -1)
              && (previousKnown.program.duration == channel.programs[previousKnown.index].duration )
              && (previousKnown.start + previousKnown.program.duration == t)
@@ -205,9 +250,9 @@ class TVGuideService extends events.EventEmitter
             }
         }
         if ( playing.program.isOffline && playing.program.type === 'redirect') {
-            let ch2 = playing.program.channel;
+            let ch2 = Number(playing.program.channel);
             
-            if (depth.indexOf(ch2) != -1) {
+            if (depth.indexOf(ch2) != -1 || (this.hardBreaks && depth.length >= 15)) {
                 console.error("Redirrect loop found! Involved channels = " + JSON.stringify(depth) );
             } else {
                 depth.push( channel.number );
@@ -235,6 +280,10 @@ class TVGuideService extends events.EventEmitter
                     let start = a;
                     let duration = b - a;
                     let program2 = clone( otherPlaying.program );
+                    if (playing.program.exactGuide && !program2.exactGuide) {
+                        program2.exactGuide = true;
+                        program2.guideFlex = isProgramFlex(otherPlaying.program, channel2);
+                    }
                     program2.duration = duration;
                     playing = {
                         index: playing.index,
@@ -262,8 +311,14 @@ class TVGuideService extends events.EventEmitter
 
         let push = async (x) => {
             await this._throttle();
+            if (x.program.exactGuide) {
+                melded = 0;
+                programs.push(x);
+                return;
+            }
             if (
                 (programs.length > 0)
+                && !programs[programs.length - 1].program.exactGuide
                 && isProgramFlex(x.program, channel)
                 && (
                     (x.program.duration <= constants.TVGUIDE_MAXIMUM_PADDING_LENGTH_MS)
@@ -310,6 +365,7 @@ class TVGuideService extends events.EventEmitter
         while (x.start < t1) {
             await push(x);
             let t2 = x.start + x.program.duration;
+            if (x.program.exactGuide && t2 >= t1) break;
             x = await this.getChannelPlaying(channel, x, t2);
             if (x.start < t2) {
                 let d = t2 - x.start;
@@ -329,7 +385,7 @@ class TVGuideService extends events.EventEmitter
         result.programs = [];
         for (let i = 0; i < programs.length; i++) {
             await this._throttle();
-            if (isProgramFlex( programs[i].program, channel) ) {
+            if (!programs[i].program.exactGuide && isProgramFlex( programs[i].program, channel) ) {
                 let start = programs[i].start;
                 let duration = programs[i].program.duration;
                 if (start <= t0) {
@@ -370,9 +426,22 @@ class TVGuideService extends events.EventEmitter
         let channels = this.currentChannels;
         let accumulateTable = {};
         this.channelsByNumber = {};
+        this.breakProjections = new Map();
         for (let i = 0; i < channels.length; i++) {
-            this.channelsByNumber[ channels[i].number ] = channels[i];
-            accumulateTable[ channels[i].number ] = await this.makeAccumulated(channels[i]);
+            const channel = channels[i];
+            this.channelsByNumber[channel.number] = channel;
+            if (this.hardBreaks && canReadHardBreaks(channel) && channel._hardBreaks.clock.running) {
+                const at = channel._hardBreaks.clock.at;
+                const end = Math.min(t1, at + MAX_HORIZON);
+                if (end > Math.max(at, t0)) {
+                    try {
+                        this.breakProjections.set(channel.number, projectHardBreaks(channel, end).segments);
+                    } catch {
+                        // Keep other channels available if this projection exceeds its work budget.
+                    }
+                }
+            }
+            accumulateTable[channel.number] = await this.makeAccumulated(channel);
         }
         this.accumulateTable = accumulateTable;
         let result = {};
@@ -463,6 +532,24 @@ class TVGuideService extends events.EventEmitter
         }
     }
 
+    getNowNext(now = Date.now()) {
+        const result = { sampledAt: now, updatedAt: this.lastUpdate || null, channels: {} };
+        for (const [number, channel] of Object.entries(this.cached || {})) {
+            const programs = channel.programs;
+            let lo = 0, hi = programs.length;
+            while (lo < hi) {
+                const mid = Math.floor((lo + hi) / 2);
+                if (Date.parse(programs[mid].stop) <= now) lo = mid + 1;
+                else hi = mid;
+            }
+            const current = programs[lo];
+            const shape = program => program ? { title: program.title, start: program.start, stop: program.stop } : null;
+            const airing = current && Date.parse(current.start) <= now;
+            result.channels[number] = { now: airing ? shape(current) : null, next: shape(programs[lo + Number(!!airing)]) };
+        }
+        return result;
+    }
+
     async getChannelLineup(channelNumber, dateFrom, dateTo) {
         await this.get();
         let t0 = dateFrom.toISOString();
@@ -524,6 +611,7 @@ function getChannelStealthDuration(channel) {
 }
 
 function isProgramFlex(program, channel) {
+    if (program.exactGuide) return Boolean(program.guideFlex);
     return program.isOffline || program.duration <= getChannelStealthDuration(channel)
 }
 

@@ -28,6 +28,10 @@ function bounded(state) {
     if (Buffer.byteLength(JSON.stringify(state)) > MAX_BYTES) throw failure('GENERATION_STORAGE_LIMIT');
     return state;
 }
+function paused(channel) {
+    return Boolean(channel.onDemand?.isOnDemand &&
+        (channel._hardBreaks?.generation ? !channel._hardBreaks.clock?.running : channel.onDemand.paused));
+}
 function references(channel, recipe, { allowUninitialized = false } = {}) {
     const sources = channel._followedSources && channel._followedSources.sources || [];
     if (!Array.isArray(recipe.sources)) throw failure('GENERATION_INVALID_RECIPE');
@@ -80,6 +84,10 @@ class SourceGenerations {
         if (typeof enabled !== 'boolean' || replaceRecipe && (!recipe || typeof recipe !== 'object') ||
             !Number.isInteger(horizonDays) || horizonDays < 1 || horizonDays > 7) throw failure('GENERATION_INVALID_RECIPE');
         const previous = channel._sourceAutomation;
+        if (enabled && channel._generatedChannel) throw failure('GENERATION_INVALID_CHANNEL_TYPE');
+        if (channel._hardBreaks && enabled !== Boolean(previous?.enabled)) {
+            throw failure('GENERATION_DISABLE_BREAKS_FIRST');
+        }
         const state = {
             version: 1, enabled, recipe: replaceRecipe ? { ...clone(recipe), revision: uuid() } : previous && previous.recipe || null,
             horizonDays, airedRevision: previous && previous.airedRevision || uuid(),
@@ -87,7 +95,7 @@ class SourceGenerations {
             active: previous && previous.active || null,
             pending: enabled && previous && previous.enabled && previous.pending ? {
                 id: uuid(), notBefore: previous.pending.notBefore, start: null,
-                waitingForResume: Boolean(channel.onDemand && channel.onDemand.paused),
+                waitingForResume: paused(channel),
                 createdAt: previous.pending.createdAt, needsRegeneration: true,
             } : null,
             lastError: null,
@@ -119,7 +127,7 @@ class SourceGenerations {
             const expired = airingClock.exhausted(channel, now, cache.getPlaybackLease(number));
             if (state.pending && (!expired || state.pending.notBefore <= now)) return null;
             state.pending = { id: uuid(), notBefore: expired ? now : calendar(state.recipe.timeZone).nextDay(now),
-                start: null, waitingForResume: Boolean(channel.onDemand && channel.onDemand.paused),
+                start: null, waitingForResume: paused(channel),
                 createdAt: now, needsRegeneration: true };
             return { state: bounded(state) };
         }, { clockNow: now });
@@ -130,8 +138,7 @@ class SourceGenerations {
         const sources = references(snapshot.channel, state.recipe);
         const dates = calendar(state.recipe.timeZone);
         const notBefore = state.pending ? state.pending.notBefore : dates.nextDay(now);
-        const paused = snapshot.channel.onDemand && snapshot.channel.onDemand.isOnDemand && snapshot.channel.onDemand.paused;
-        const boundary = !paused && airingClock.exhausted(snapshot.channel, now, cache.getPlaybackLease(number))
+        const boundary = !paused(snapshot.channel) && airingClock.exhausted(snapshot.channel, now, cache.getPlaybackLease(number))
             ? { activateAt: now, waitForResume: false }
             : protectedBoundary({ channel: snapshot.channel, now, timeZone: state.recipe.timeZone, notBefore });
         const id = uuid();
@@ -244,9 +251,12 @@ class SourceGenerations {
         if (!Number.isSafeInteger(now)) throw failure('GENERATION_INVALID_CLOCK');
         return this.channels.updateAutomationState(number, async (channel, identity) => {
             const state = stateFor(channel), pending = state.pending;
+            const breaks = channel._hardBreaks;
+            const lease = cache.getPlaybackLease(number);
+            const breakEnd = breaks?.generation ? airingClock.endOfGeneration(channel, lease) : null;
             if (!state.enabled || !pending || pending.start === null || now < pending.start ||
-                cache.getPlaybackDeadline(number) > now ||
-                channel.onDemand && channel.onDemand.isOnDemand && channel.onDemand.paused) return null;
+                cache.getPlaybackDeadline(number) > now || paused(channel) ||
+                (breaks && (breakEnd === null || breakEnd > now))) return null;
             if (pending.start !== now || !this.current(pending, { channel, ...identity })) throw failure('GENERATION_STALE');
             await this.bindings(references(channel, state.recipe));
             state.active = { id: pending.id, entries: pending.candidate.entries, completed: [], lastCompleted: -1,
@@ -255,7 +265,10 @@ class SourceGenerations {
                 programHash: airingClock.programHash(pending.programs) };
             state.pending = null;
             state.lastError = null;
-            return { state: bounded(state), patch: {
+            return { state: bounded(state), ...(breaks ? { hardBreakState: {
+                rules: breaks.rules, generation: pending.id, clock: { at: now, running: true,
+                    cursor: { index: 0, offset: 0, content: breaks.clock.cursor.content, breakRemaining: 0 } },
+            } } : {}), patch: {
                 startTime: new Date(now).toISOString(), programs: pending.programs,
                 ...(channel.onDemand && channel.onDemand.isOnDemand ? { onDemand: {
                     ...channel.onDemand, paused: false, playedOffset: 0,
@@ -289,6 +302,7 @@ class SourceGenerations {
 
     guard(channel, now) {
         if (!channel || !channel._sourceAutomation || !stateFor(channel).enabled ||
+            channel._hardBreaks?.generation ||
             !airingClock.exhausted(channel, now, null)) return channel;
         return { ...channel, startTime: new Date(now).toISOString(), duration: 60000,
             programs: [{ isOffline: true, duration: 30000 }, { isOffline: true, duration: 30000 }],
@@ -308,7 +322,11 @@ class SourceGenerations {
                 snapshot = await this.channels.recovery.snapshot(number);
                 if (!snapshot.channel || !stateFor(snapshot.channel).enabled) return snapshot.channel;
                 now = Math.max(now, this.now());
-                if (snapshot.channel.onDemand && snapshot.channel.onDemand.isOnDemand && snapshot.channel.onDemand.paused) {
+                if (snapshot.channel._hardBreaks?.generation) {
+                    if (paused(snapshot.channel) || !airingClock.exhausted(snapshot.channel, now, cache.getPlaybackLease(number))) {
+                        return snapshot.channel;
+                    }
+                } else if (paused(snapshot.channel)) {
                     if (!resumeOnDemand) {
                         if (!stateFor(snapshot.channel).pending || !stateFor(snapshot.channel).pending.waitingForResume) {
                             await this.prepare(number, now, hydration);

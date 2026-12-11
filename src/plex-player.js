@@ -47,6 +47,10 @@ class PlexPlayer {
         let ffmpegSettings = this.context.ffmpegSettings;
         let db = this.context.db;
         let channel = this.context.channel;
+        const exactBounds = lineupItem.exactBounds === true;
+        if (exactBounds && !ffmpegSettings.enableFFMPEGTranscoding) {
+            throw new Error('Scheduled breaks require FFmpeg transcoding.');
+        }
         const sourceRef = lineupItem._sourceRef;
         let server = db['plex-servers'].find(sourceRef ? { _id: sourceRef.connectionId } : { name: lineupItem.serverKey });
         if (sourceRef && (server.length !== 1 || server[0]._sourceAccessId !== sourceRef.accessId)) {
@@ -74,7 +78,7 @@ class PlexPlayer {
             this.ffmpeg = ffmpeg;
             let streamDuration;
             if (typeof(lineupItem.streamDuration)!=='undefined') {
-                if (lineupItem.start + lineupItem.streamDuration + constants.SLACK < lineupItem.duration) {
+                if (exactBounds || lineupItem.start + lineupItem.streamDuration + constants.SLACK < lineupItem.duration) {
                     streamDuration = lineupItem.streamDuration / 1000;
                 }
             }
@@ -84,12 +88,16 @@ class PlexPlayer {
             if (this.killed) {
                 return;
             }
+            if (exactBounds && !stream.directPlay) {
+                throw new Error('Scheduled breaks require a seekable Plex source.');
+            }
 
             //let streamStart = (stream.directPlay) ? plexTranscoder.currTimeS : undefined;
             //let streamStart = (stream.directPlay) ? plexTranscoder.currTimeS : lineupItem.start;
             let streamStart = (stream.directPlay) ? plexTranscoder.currTimeS : undefined;
             let streamStats = stream.streamStats;
             streamStats.duration = lineupItem.streamDuration;
+            if (exactBounds) streamStats.exactBounds = true;
 
             let emitter = new EventEmitter();
             let failed = false;
@@ -134,6 +142,7 @@ class PlexPlayer {
             return emitter;
 
         } catch(err) {
+            if (exactBounds) throw err;
             return Error("Error when playing plex program: " + JSON.stringify(err) );
         }
     }

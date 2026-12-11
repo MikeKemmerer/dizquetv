@@ -48,22 +48,18 @@ class PlexServerDB
     }
 
     async fixupAllFillers(name, newServer) {
-        let fillers = await this.fillerDB.getAllFillers();
-        let report = await Promise.all( fillers.map( async (filler) => {
-            let fillerReport = {
-                channelNumber : "--",
-                channelName : filler.name + " (filler)",
-                destroyedPrograms: 0,
-                modifiedPrograms: 0,
-            };
-            this.fixupProgramArray( filler.content, name,newServer, fillerReport );
-            filler.content = this.removeOffline(filler.content);
-
-            await this.fillerDB.saveFiller( filler.id, filler );
-            
-            return fillerReport;
-        } ) );
-        return report;
+        const ids = await this.fillerDB.getAllFillerIds();
+        const report = await Promise.all(ids.map(async id => {
+            let result;
+            await this.fillerDB.editFiller(id, filler => {
+                result = { channelNumber: '--', channelName: `${filler.name} (filler)`, destroyedPrograms: 0, modifiedPrograms: 0 };
+                this.fixupProgramArray(filler.content, name, newServer, result);
+                filler.content = this.removeOffline(filler.content);
+                return filler;
+            });
+            return result;
+        }));
+        return report.filter(Boolean);
 
     }
 
@@ -122,6 +118,12 @@ class PlexServerDB
 
     doesNameExist(name) {
         return this.db['plex-servers'].find( { name: name} ).length > 0;
+    }
+
+    getMusicConnections() {
+        return this.db['plex-servers'].find()
+            .filter(server => server.accessToken && typeof server._id === 'string' && /^[a-z0-9-]{1,80}$/i.test(server._id))
+            .map(server => ({ id: server._id, name: server.name }));
     }
 
     getSourceConnection(id) {

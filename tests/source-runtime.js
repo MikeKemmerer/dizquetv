@@ -12,6 +12,7 @@ const OnDemandService = require('../src/services/on-demand-service');
 const ProgrammingService = require('../src/services/programming-service');
 const PlexServerDB = require('../src/dao/plex-server-db');
 const { SourceRuntime } = require('../src/services/source-runtime');
+const { HardBreakSchedule } = require('../src/services/hard-break-schedule');
 const { router } = require('../src/api');
 const cache = require('../src/channel-cache');
 
@@ -318,12 +319,101 @@ async function integration(folder) {
     }
 }
 
+async function breakRuntime(folder) {
+    const channelFolder = path.join(folder, 'hard-break-channels');
+    await fs.mkdir(channelFolder);
+    const db = new ChannelDB(channelFolder);
+    let at = NOW - 2 * MINUTE;
+    const channels = new ChannelService(db, { now: () => at });
+    const breaks = new HardBreakSchedule(channels);
+    const clock = timers();
+    const make = () => new SourceRuntime({
+        channelService: channels, onDemandService: {}, resolveConnection: () => null,
+        hardBreakSchedule: breaks, timers: clock,
+    });
+    const snapshot = number => channels.recovery.snapshot(number);
+    const state = async number => (await snapshot(number)).channel._hardBreaks;
+    const fixture = { name: 'Runtime fixture', startTime: new Date(at).toISOString(),
+        programs: [{ title: 'Scheduled item', duration: 60 * MINUTE }], fallback: [] };
+    const rules = { timeZone: 'UTC', wallClock: [
+        { minute: 23 * 60 + 49, duration: 2 * MINUTE }, { minute: 23 * 60 + 56, duration: 2 * MINUTE },
+    ] };
+    for (const number of [5, 6, 7]) {
+        await channels.saveChannel(number, { ...fixture, number, onDemand: { isOnDemand: number === 6 } });
+        if (number !== 7) await breaks.configure(number, await snapshot(number), rules,
+            { at, index: 0, offset: 0, running: true, ffmpegEnabled: true });
+    }
+    const initial = await snapshot(5), initialOnDemand = await state(6), manual = await snapshot(7);
+    at = NOW;
+    const gate = deferred(), writeEntered = deferred();
+    const save = db.saveChannel.bind(db);
+    let writes = 0;
+    db.saveChannel = async (...args) => {
+        if (++writes === 1) {
+            writeEntered.resolve();
+            await gate.promise;
+        }
+        return save(...args);
+    };
+    const runtime = make();
+    try {
+        const startup = runtime.start();
+        await entered(writeEntered.promise);
+        assert.equal(runtime.started, false, 'Readers became ready before hard-break recovery committed');
+        assert.equal(clock.tasks.size, 0, 'Worker ran during hard-break startup recovery');
+        const duplicate = make();
+        await assert.rejects(duplicate.start(), { code: 'BACKGROUND_OWNED' });
+        gate.resolve();
+        await Promise.all([startup, duplicate.stop()]);
+        assert.equal(runtime.started, true);
+        assert.equal(clock.tasks.size, 1);
+        assert.deepEqual((await state(5)).clock, { at: NOW, running: true,
+            cursor: { index: 0, offset: 2 * MINUTE, content: 0, breakRemaining: 0 } });
+        assert.deepEqual((await state(6)).clock, { ...initialOnDemand.clock, running: false });
+        assert.equal((await snapshot(5)).revision, initial.revision);
+        assert.equal(writes, 2);
+
+        at += 4 * MINUTE;
+        await runtime.worker.runOnce();
+        assert.equal(writes, 2, 'Clock wrote more frequently than its checkpoint cadence');
+        at += 3 * MINUTE;
+        await runtime.worker.runOnce();
+        assert.deepEqual((await state(5)).clock, { at, running: true,
+            cursor: { index: 0, offset: 8 * MINUTE, content: 0, breakRemaining: MINUTE } });
+        assert.equal(writes, 3, 'Online wall-clock break did not advance without a viewer');
+        await runtime.worker.runOnce();
+        assert.equal(writes, 3, 'A duplicate tick wrote an unchanged checkpoint');
+        assert.deepEqual((await state(6)).clock, { ...initialOnDemand.clock, running: false });
+        assert.deepEqual(await snapshot(7), manual);
+    } finally {
+        gate.resolve();
+        await runtime.stop();
+        db.saveChannel = save;
+        cache.clear();
+    }
+    assert.equal(clock.tasks.size, 0);
+    const saved = await state(5);
+    at += MINUTE;
+    db.saveChannel = async () => { throw new Error('Synthetic hard-break recovery failure'); };
+    const failed = make();
+    try {
+        await assert.rejects(failed.start(), /Synthetic hard-break recovery failure/);
+        assert.equal(failed.started, false);
+        assert.equal(clock.tasks.size, 0);
+        assert.deepEqual(await state(5), saved);
+    } finally {
+        await failed.stop();
+        db.saveChannel = save;
+    }
+}
+
 (async () => {
     const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'dizquetv-source-runtime-'));
     try {
         await lifecycle(folder);
         await integration(folder);
-        console.log('Shared source startup, real HTTP discovery, playback, shutdown draining and restart checks passed.');
+        await breakRuntime(folder);
+        console.log('Shared runtime startup, real HTTP discovery, hard-break checkpointing, playback and shutdown checks passed.');
     } finally {
         await fs.rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }

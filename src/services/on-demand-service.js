@@ -9,10 +9,11 @@ class OnDemandService
     /****
      *
      **/
-    constructor(channelService) {
+    constructor(channelService, hardBreakSchedule = null) {
         this.channelService = channelService;
         this.channelService.setOnDemandService(this);
         this.activeChannelService = null;
+        this.hardBreakSchedule = hardBreakSchedule;
     }
 
     setActiveChannelService(activeChannelService) {
@@ -27,12 +28,23 @@ class OnDemandService
         return channel;
     }
 
-    async registerChannelStopped(channelNumber, stopTime, waitForSave) {
+    async registerChannelStopped(channelNumber, stopTime, waitForSave, { checkpointOnly = false, exactStopTime = stopTime } = {}) {
         try {
             let channel = await this.channelService.getChannel(channelNumber);
             if (channel == null) {
                 console.error("Could not stop channel " + channelNumber + " because it apparently no longer exists"); // I guess if someone deletes the channel just in the grace period?
                 return
+            }
+
+            if (this.hardBreakSchedule && channel.onDemand?.isOnDemand && channel._hardBreaks) {
+                if (!channel._hardBreaks.clock?.running) return;
+                const recovery = this.channelService.recovery;
+                const expected = { ...recovery.identity(channel), instance: recovery.instance };
+                await this.hardBreakSchedule.checkpoint(channelNumber, expected,
+                    checkpointOnly ? channel._hardBreaks.clock.at : exactStopTime, {
+                        running: false, shouldPause: () => !this.activeChannelService?.isActive(channelNumber),
+                    });
+                return;
             }
 
             if ( (typeof(channel.onDemand) !== 'undefined') && channel.onDemand.isOnDemand && ! channel.onDemand.paused) {

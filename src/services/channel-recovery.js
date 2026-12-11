@@ -2,6 +2,7 @@ const fs = require('fs').promises;
 const path = require('path');
 const crypto = require('crypto');
 const airingClock = require('./source-airing-clock');
+const { anchorScheduledBreakClock, anchorOnDemandBreakClock } = require('./hard-break-timeline');
 const channelCache = require('../channel-cache');
 
 const CHANNEL_BYTES = 64 * 1024 * 1024;
@@ -144,6 +145,33 @@ class ChannelRecovery {
         const recoveryId = options.expected && options.expected.recoveryId;
         if (recoveryId && (!this.record(recoveryId) || !this.record(recoveryId).deleted || current)) throw conflict();
         if (channel) {
+            delete channel._generatedChannel;
+            const generated = Object.prototype.hasOwnProperty.call(options, 'generatedState')
+                ? options.generatedState : current?._generatedChannel;
+            if (generated) {
+                if (channel.onDemand?.isOnDemand) {
+                    const error = new Error('Switch back to saved programming before enabling on-demand mode.');
+                    error.code = 'CHANNEL_GENERATED_ON_DEMAND';
+                    throw error;
+                }
+                channel._generatedChannel = clone(generated);
+            }
+            delete channel._hardBreaks;
+            if (Object.prototype.hasOwnProperty.call(options, 'hardBreakState')) {
+                if (options.hardBreakState != null) channel._hardBreaks = clone(options.hardBreakState);
+            } else if (current?._hardBreaks) {
+                const unchanged = channel.startTime === current.startTime &&
+                    Boolean(channel.onDemand?.isOnDemand) === Boolean(current.onDemand?.isOnDemand) &&
+                    JSON.stringify(channel.programs) === JSON.stringify(current.programs);
+                if (unchanged) channel._hardBreaks = current._hardBreaks;
+                else {
+                    const rules = current._hardBreaks.rules;
+                    const anchor = channel.onDemand?.isOnDemand ? anchorOnDemandBreakClock : anchorScheduledBreakClock;
+                    const clock = !options.runtime && !current._hardBreaks.generation
+                        ? anchor(channel, options.clockNow ?? this.now()) : null;
+                    channel._hardBreaks = { rules, ...(clock ? { clock } : {}) };
+                }
+            }
             // Import ledgers are server-owned, including during legacy/runtime saves
             // and restores of an older programming snapshot.
             let sources = current && current._followedSources;

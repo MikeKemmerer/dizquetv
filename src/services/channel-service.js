@@ -98,12 +98,56 @@ class ChannelService extends events.EventEmitter {
             const saved = await this.recovery.commit(number, channel, {
                 expected: identity, runtime: !(result && configuration),
                 automationState: result ? result.state : current._sourceAutomation,
+                ...(result?.hardBreakState ? { hardBreakState: result.hardBreakState } : {}),
             });
             channelCache.saveChannelConfig(number, saved, { preservePlayback: true });
             if (notify && result) this.emit('channel-update', { channelNumber: number, channel: saved,
                 ignoreOnDemand: true, preservePlayback: true });
             return saved;
         }).catch(error => { channelCache.invalidateChannelConfig(number); throw error; });
+    }
+
+    async updateHardBreakState(number, expected, update, { configuration = false, clockNow } = {}) {
+        number = channelNumber(number);
+        if (!this.recovery) throw new Error('Hard breaks require durable channel storage.');
+        return this.recovery.run(async () => {
+            const current = await this.channelDB.getChannel(number);
+            if (!current) { const error = new Error('Channel not found'); error.code = 'ENOENT'; throw error; }
+            const identity = { ...this.recovery.identity(current), instance: this.recovery.instance };
+            if (!expected || expected.id !== identity.id || expected.revision !== identity.revision ||
+                expected.instance !== identity.instance) throw conflict();
+            const state = update(current);
+            if (state === current._hardBreaks) return current;
+            const settlement = { ...current, _hardBreaks: state };
+            const landed = state?.generation && airingClock.settle(settlement,
+                clockNow ?? this.recovery.now(), channelCache.getPlaybackLease(number));
+            const saved = await this.recovery.commit(number, current, {
+                expected: identity, runtime: !configuration, hardBreakState: state, clockNow,
+                ...(landed ? { automationState: settlement._sourceAutomation } : {}),
+            });
+            channelCache.saveChannelConfig(number, saved, { preservePlayback: !configuration });
+            if (configuration || current._hardBreaks?.clock?.running !== state?.clock?.running) {
+                this.emit('channel-update', { channelNumber: number, channel: saved,
+                    ignoreOnDemand: !configuration, preservePlayback: !configuration });
+            }
+
+            return saved;
+        }).catch(error => { channelCache.invalidateChannelConfig(number); throw error; });
+    }
+
+    async setGeneratedChannel(number, expected, generatedState) {
+        number = channelNumber(number);
+        return this.recovery.run(async () => {
+            const channel = await this.channelDB.getChannel(number);
+            if (!channel) { const error = new Error('Channel not found'); error.code = 'ENOENT'; throw error; }
+            if (generatedState && (channel._sourceAutomation?.enabled || channel._hardBreaks || channel.onDemand?.isOnDemand)) {
+                throw new RangeError('Turn off followed sources, scheduled breaks, and on-demand mode first.');
+            }
+            const saved = await this.recovery.commit(number, channel, { expected, generatedState });
+            channelCache.saveChannelConfig(number, saved);
+            this.emit('channel-update', { channelNumber: number, channel: saved });
+            return saved;
+        });
     }
 
     async saveChannel(number, channelJson, options) {

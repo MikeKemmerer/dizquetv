@@ -1,6 +1,17 @@
 const { h, inject, onBeforeUnmount, onMounted, reactive } = require('vue')
 const ChannelEditor = require('../channel')
 
+const mediaStatus = {
+    'connection-unavailable': 'Plex connection unavailable', 'provider-unavailable': 'Plex did not respond',
+    'provider-redirect': 'Plex returned a redirect; no alternate location was contacted',
+    'missing': 'Media missing or inaccessible', 'accessible': 'Plex reports the media is accessible',
+    'metadata-only': 'Metadata found; storage availability unverified',
+    'unsupported': 'No supported Plex media reference', 'redirect-missing': 'Redirect target missing',
+    'redirect-cycle': 'Redirect loop', 'redirect-depth-limit': 'Redirect chain exceeds the check limit',
+    'redirect-target-exists': 'Redirect target exists; its airing schedule was not checked',
+    'flex': 'Flex', 'generated-clip': 'Generated clip; Plex check does not apply',
+}
+
 function clone(value) {
     if (value instanceof Date) return new Date(value)
     if (Array.isArray(value)) return value.map(clone)
@@ -37,8 +48,11 @@ module.exports = {
             channels: [], loading: false, busy: false, error: '',
             editorVisible: false, selectedChannel: null,
             editorContext: null, deletedChannels: null,
+            guide: {}, guideUnavailable: false,
+            mediaCheck: null,
         })
         let disposed = false
+        let guideTimer, guideRequest
         let version = 0
         let originalNumber
         let editorChannels = []
@@ -68,6 +82,7 @@ module.exports = {
             const request = ++version
             state.loading = true
             state.error = ''
+            refreshGuide()
             try {
                 const numbers = await dependency('dizquetv').getChannelNumbers()
                 if (!active(request)) return
@@ -78,6 +93,36 @@ module.exports = {
                 if (active(request)) state.error = message('Unable to load channels.', error)
             } finally {
                 if (active(request)) state.loading = false
+            }
+        }
+
+        function refreshGuide() {
+            const client = dependency('dizquetv')
+            if (disposed || guideRequest || !client.getNowNext) return
+            clearTimeout(guideTimer)
+            guideRequest = client.getNowNext().then(data => {
+                if (disposed) return
+                state.guide = data.channels || {}
+                state.guideUnavailable = !data.updatedAt
+            }, () => {
+                if (!disposed) state.guideUnavailable = true
+            }).finally(() => {
+                guideRequest = null
+                if (!disposed) guideTimer = setTimeout(refreshGuide, 30000)
+            })
+        }
+
+        async function checkMedia(row, offset = 0) {
+            if (state.mediaCheck?.busy || disposed) return
+            const check = { row, busy: true, data: null, error: '' }
+            state.mediaCheck = check
+            try {
+                const result = await dependency('dizquetv').checkChannelMedia(row.number, offset)
+                if (!disposed && state.mediaCheck?.row === row) state.mediaCheck = { ...check, busy: false, data: result }
+            } catch (error) {
+                if (!disposed && state.mediaCheck?.row === row) state.mediaCheck = { ...check, busy: false, error:
+                    error.response?.status === 429 ? 'A check is already running or the request limit was reached. Try again shortly.' :
+                        'Could not check the saved programming. Refresh channels and try again.' }
             }
         }
 
@@ -240,6 +285,7 @@ module.exports = {
         }
 
         onMounted(refreshChannels)
+        onBeforeUnmount(() => clearTimeout(guideTimer))
         onBeforeUnmount(() => { disposed = true; version++ })
         expose({ state, refreshChannels, selectChannel, onChannelConfigDone, removeChannel })
 
@@ -291,6 +337,28 @@ module.exports = {
                 ]) : null,
                 state.error ? h('p', { role: 'alert', class: 'text-danger' }, state.error) : null,
                 state.loading ? h('p', { role: 'status' }, 'Loading channels…') : null,
+                state.guideUnavailable ? h('p', { class: 'text-muted' },
+                    Object.keys(state.guide).length ? 'Guide update unavailable. Showing the last loaded schedule.' : 'Now and next guide information is unavailable.') : null,
+                state.mediaCheck ? h('section', { class: 'channel-media-check', 'aria-labelledby': 'channel-media-check-title' }, [
+                    h('h6', { id: 'channel-media-check-title' }, `Media check: ${state.mediaCheck.row.name}`),
+                    h('button', { type: 'button', class: 'btn btn-sm btn-secondary',
+                        onClick: () => { state.mediaCheck = null } }, 'Close media check'),
+                    state.mediaCheck.busy ? h('p', { role: 'status' }, 'Checking saved programming…') : null,
+                    state.mediaCheck.error ? h('p', { role: 'alert' }, state.mediaCheck.error) : null,
+                    state.mediaCheck.data ? h('div', [
+                        h('p', `Checked ${state.mediaCheck.data.results.length} of ${state.mediaCheck.data.total} saved entries.`),
+                        h('p', 'Checks for existing full English subtitles. Automatic acquisition is disabled until a supported provider and Plex association method are configured.'),
+                        h('ul', state.mediaCheck.data.results.map(result => h('li', { key: result.position }, [
+                            h('strong', `${result.position}. ${result.title || 'Untitled entry'}`),
+                            ` — ${mediaStatus[result.media] || 'Unknown'}`,
+                            result.durationDifference ? ` · Duration differs by ${(result.durationDifference / 1000).toFixed(1)} s` : '',
+                            result.englishFullSubtitles === true ? ' · English subtitles present' :
+                                result.englishFullSubtitles === false ? ' · No full English subtitles found' : '',
+                        ]))),
+                        state.mediaCheck.data.next !== null ? h('button', { type: 'button', class: 'btn btn-sm btn-secondary',
+                            onClick: () => checkMedia(state.mediaCheck.row, state.mediaCheck.data.next) }, 'Check next 12 entries') : null,
+                    ]) : null,
+                ]) : null,
                 h('table', { class: 'table', 'aria-label': 'Channels', 'aria-busy': state.loading || state.busy }, [
                     h('thead', [h('tr', ['Number', 'Icon', 'Name', ''].map(text => h('th', text)))]),
                     h('tbody', [
@@ -311,6 +379,10 @@ module.exports = {
                                     onClick: event => { event.stopPropagation(); selectChannel(index) },
                                 }, row.name || `Channel ${row.number}`),
                                 row.stealth === true ? h('span', { class: 'text-muted' }, ' (Stealth)') : null,
+                                state.guide[row.number] ? h('div', { class: 'channel-now-next' }, [
+                                    state.guide[row.number].now ? h('div', [h('strong', 'Now: '), state.guide[row.number].now.title]) : null,
+                                    state.guide[row.number].next ? h('div', [h('strong', 'Next: '), state.guide[row.number].next.title]) : null,
+                                ]) : null,
                                 row.error ? h('span', { role: 'alert' }, row.error) : null,
                                 row.error ? h('button', {
                                     type: 'button', disabled: locked || row.pending,
@@ -318,6 +390,16 @@ module.exports = {
                                 }, 'Retry channel') : null,
                             ]),
                             h('td', { class: 'text-right' }, [
+                                !row.pending && !row.error ? h('a', {
+                                    class: 'btn btn-sm btn-link', href: `/media-player/${encodeURIComponent(row.number)}.m3u`,
+                                    'aria-label': `Play channel ${row.number} in an external player`,
+                                    onClick: event => event.stopPropagation(),
+                                }, [h('span', { class: 'fa fa-play', 'aria-hidden': 'true' })]) : null,
+                                dependency('dizquetv').checkChannelMedia && !row.pending && !row.error ? h('button', {
+                                    type: 'button', class: 'btn btn-sm btn-link', disabled: !!state.mediaCheck?.busy,
+                                    'aria-label': `Check media for channel ${row.number}`,
+                                    onClick: event => { event.stopPropagation(); checkMedia(row) },
+                                }, [h('span', { class: 'fa fa-stethoscope', 'aria-hidden': 'true' })]) : null,
                                 h('button', {
                                     type: 'button', class: 'btn btn-sm btn-link',
                                     'aria-label': `Delete channel ${row.number}`,

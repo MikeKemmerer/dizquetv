@@ -29,11 +29,11 @@ class ProgrammingService
         return this.sourceGenerations.forPlayback(channel.number, moment);
     }
 
-    getCurrentProgramAndTimeElapsed(moment, channel) {
+    getCurrentProgramAndTimeElapsed(moment, channel, { exactBoundaries = false } = {}) {
         channel = this.onDemandService.activateChannelIfNeeded(moment, channel);
         if (this.sourceGenerations) channel = this.sourceGenerations.guard(channel, moment);
         return helperFuncs.getCurrentProgramAndTimeElapsed(moment, channel, {
-            exactBoundaries: Boolean(channel._sourceAutomation && channel._sourceAutomation.enabled),
+            exactBoundaries: exactBoundaries || Boolean(channel._sourceAutomation && channel._sourceAutomation.enabled),
         });
     }
 

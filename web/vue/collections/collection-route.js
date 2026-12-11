@@ -1,5 +1,6 @@
 const getShowDataFactory = require('../../services/get-show-data');
 const createCommonProgramTools = require('../../services/common-program-tools');
+const FillerGenerator = require('./filler-generator');
 
 const durationHour = 60 * 60 * 1000;
 
@@ -80,6 +81,7 @@ function createCollectionRoute(kind) {
 
     return {
         name: isFiller ? 'FillerRoute' : 'CustomShowsRoute',
+        components: isFiller ? { FillerGenerator } : {},
         props: {
             dizquetv: { type: Object, required: true },
             plex: { type: Object, default: null },
@@ -95,6 +97,8 @@ function createCollectionRoute(kind) {
                 editorTitle: '',
                 editorName: '',
                 editorId: undefined,
+                editorRevision: undefined,
+                generatorLoaded: false,
                 content: [],
                 showTools: false,
                 plexVisible: false,
@@ -127,6 +131,7 @@ function createCollectionRoute(kind) {
                 this.error = '';
                 if (index === -1) {
                     this.editorId = undefined;
+                    this.editorRevision = undefined;
                     this.editorName = '';
                     this.content = [];
                     this.editorTitle = `Create ${singular}`;
@@ -139,6 +144,7 @@ function createCollectionRoute(kind) {
                 try {
                     const record = await this.dizquetv[isFiller ? 'getFiller' : 'getShow'](item.id);
                     this.editorId = record.id;
+                    this.editorRevision = record.revision;
                     this.editorName = record.name;
                     this.content = clone(record.content || []);
                     this.editorTitle = `Edit ${singular}`;
@@ -170,7 +176,7 @@ function createCollectionRoute(kind) {
                 try {
                     if (isFiller) {
                         if (isNew) await this.dizquetv.createFiller(payload);
-                        else await this.dizquetv.updateFiller(payload.id, payload);
+                        else await this.dizquetv.updateFiller(payload.id, payload, this.editorRevision);
                     } else if (isNew) {
                         await this.dizquetv.createShow(payload);
                     } else {
@@ -180,7 +186,9 @@ function createCollectionRoute(kind) {
                     await this.refreshCollection();
                 } catch (error) {
                     console.error(`Could not save ${singular.toLowerCase()}.`, error);
-                    this.error = `Could not save ${singular.toLowerCase()}.`;
+                    this.error = error.response?.status === 409
+                        ? 'The saved filler list changed while this editor was open. Your edits are still here; reopen the list to see the latest saved clips.'
+                        : `Could not save ${singular.toLowerCase()}.`;
                 }
             },
             async prepareDelete(index) {
@@ -252,7 +260,7 @@ function createCollectionRoute(kind) {
             removeFillerDuplicates() {
                 const seen = new Set();
                 this.content = this.content.filter((program) => {
-                    const key = `${program.serverKey}|${program.plexFile}`;
+                    const key = program.generatedClipId ? `generated|${program.generatedClipId}` : `${program.serverKey}|${program.plexFile}`;
                     if (seen.has(key)) return false;
                     seen.add(key);
                     return true;
@@ -322,6 +330,10 @@ function createCollectionRoute(kind) {
       </tr>
     </tbody>
   </table>
+  ${isFiller ? `<details class="filler-generator-entry" @toggle="generatorLoaded = generatorLoaded || $event.target.open">
+    <summary>Filler generator</summary>
+    <FillerGenerator v-if="generatorLoaded" :lists="items" @attached="refreshCollection" />
+  </details>` : ''}
 
   <div v-if="editorVisible" class="collection-editor">
     <div class="modal" tabindex="-1" role="dialog" style="display: block; background-color: rgba(0, 0, 0, .5);">

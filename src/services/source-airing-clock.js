@@ -39,6 +39,12 @@ function ownsPrograms(channel) {
 function endOfGeneration(channel, lease) {
     const active = channel._sourceAutomation && channel._sourceAutomation.active;
     if (!ownsPrograms(channel)) return null;
+    const breaks = channel._hardBreaks;
+    if (breaks?.generation === active.id) {
+        const clock = breaks.clock;
+        if (!clock?.running || clock.cursor.index !== channel.programs.length || clock.cursor.breakRemaining) return null;
+        return Math.max(clock.at, lease?.ref?.generation === active.id ? lease.deadline : clock.at);
+    }
     let end = active.end;
     if (channel.onDemand && channel.onDemand.isOnDemand) {
         if (channel.onDemand.paused) return null;
@@ -96,8 +102,10 @@ function settle(channel, now, lease) {
         const leases = lease ? lease.entries || [lease] : [];
         const blocked = new Set(leases.filter(item => item.ref && item.ref.generation === active.id &&
             item.deadline > now).map(item => item.ref.entry));
-        // Only this finite, durably committed generation can have aired.
-        while (index < active.entries.length && active.entries[index].end <= now) {
+        const breaks = channel._hardBreaks;
+        const position = breaks?.generation === active.id ? breaks.clock?.cursor.index ?? 0 : null;
+        // A bound generation counts the saved content cursor, not time spent in a break.
+        while (index < active.entries.length && (position === null ? active.entries[index].end <= now : index < position)) {
             if (blocked.has(index)) break;
             if (!completed.has(index)) applyEntry(state, index, cursors);
             index++;
