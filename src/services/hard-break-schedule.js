@@ -116,7 +116,7 @@ class HardBreakSchedule {
     async checkpoint(number, expected, now, { running, fillers = [], forPlayback = false, shouldPause, shouldPlay,
         scheduledTick = false }) {
         let selection = null;
-        const channel = await this.channels.updateHardBreakState(number, expected, current => {
+        const channel = await this.channels.updateHardBreakState(number, expected, async current => {
             const state = current._hardBreaks;
             if (!state?.clock) return state;
             if (scheduledTick && nextScheduledCheckpoint(current) > now) return state;
@@ -148,7 +148,19 @@ class HardBreakSchedule {
                         clock.cursor = { ...cursor, breakRemaining: cursor.breakRemaining + 1 };
                     }
                     if (!clip) {
-                        const selected = selectHardBreakItem(this.programPlayTime, { ...current }, fillers, span.duration, now);
+                        let eligible = fillers, selected;
+                        for (;;) {
+                            selected = selectHardBreakItem(this.programPlayTime, { ...current }, eligible, span.duration, now);
+                            if (!selected.generatedClipId || !this.channels.assertGeneratedClips) break;
+                            try {
+                                await this.channels.assertGeneratedClips([selected]);
+                                break;
+                            } catch (error) {
+                                if (error.code !== 'FILLER_CLIP_REMOVED') throw error;
+                                eligible = eligible.map(list => ({ ...list, content: list.content.filter(
+                                    item => item.generatedClipId !== selected.generatedClipId) }));
+                            }
+                        }
                         const serialized = JSON.stringify(selected);
                         if (Buffer.byteLength(serialized) > 8192) {
                             throw new RangeError('Scheduled break clip reference exceeds the storage limit.');

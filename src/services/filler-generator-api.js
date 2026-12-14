@@ -190,10 +190,22 @@ function fillerGeneratorRouter({ generator, plexServerDB, fillerDB }) {
         const { file } = await generator.asset(req.params.id);
         res.type('video/mp4').sendFile(file, { cacheControl: false, dotfiles: 'allow' }, error => { if (error) next(error); });
     }));
+    router.get('/clips/:id/usage', limit, handle(async (req, res) => {
+        res.json(await generator.reviewClipDeletion(req.params.id, fillerDB));
+    }));
+    router.delete('/clips/:id', limit, handle(async (req, res) => {
+        const revision = req.get('X-Filler-Usage-Revision');
+        if (!/^[a-f0-9]{64}$/.test(revision ?? '')) throw failure('FILLER_CONFIRM_DELETE', 409);
+        await generator.reviewClipDeletion(req.params.id, fillerDB, revision);
+        res.status(204).end();
+    }));
     router.put('/clips/:id/lists/:list', limit, handle(async (req, res) => {
         if (!UUID.test(req.params.list)) throw failure('FILLER_LIST_NOT_FOUND', 404);
-        const { record } = await generator.asset(req.params.id);
-        const attached = await fillerDB.attachGeneratedClip(req.params.list, record);
+        await generator.ready();
+        const attached = await generator.serialize(async () => {
+            const { record } = await generator.asset(req.params.id);
+            return fillerDB.attachGeneratedClip(req.params.list, record);
+        });
         if (!attached) throw failure('FILLER_LIST_NOT_FOUND', 404);
         res.status(204).end();
     }));

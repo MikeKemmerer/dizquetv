@@ -290,6 +290,7 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
         return res.status(400).json({ error: 'Turn off scheduled breaks before changing followed-source automation.' });
       }
       if (error.code === 'CHANNEL_GENERATED_ON_DEMAND') return res.status(400).json({ error: error.message });
+      if (error.code === 'FILLER_CLIP_REMOVED') return res.status(422).json({ error: error.message });
       if (/^(SOURCE|GENERATION|RECIPE)_/.test(error.code || '')) {
         const status = ['SOURCE_API_DISABLED', 'SOURCE_RUNTIME_STOPPING'].includes(error.code) ? 503 :
           error.code === 'SOURCE_NOT_FOUND' ? 404 :
@@ -675,6 +676,7 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
         }
         return res.status(204).send({});
       } catch(err) {
+        if (err.code === 'FILLER_CLIP_REMOVED') return res.status(409).json({ error: 'FILLER_LIST_CHANGED' });
         console.error(err);
        res.status(500).send("error");
       }
@@ -684,6 +686,7 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
         let uuid = await fillerDB.createFiller(req.body );
         return res.status(201).send({id: uuid});
       } catch(err) {
+        if (err.code === 'FILLER_CLIP_REMOVED') return res.status(422).json({ error: err.message });
         console.error(err);
        res.status(500).send("error");
       }

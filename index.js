@@ -141,6 +141,7 @@ const fillerGenerator = new FillerGenerator({
     font: path.join(__dirname, 'resources', 'font.ttf'),
     binary: () => db['ffmpeg-settings'].find()[0].ffmpegPath,
 });
+channelService.assertGeneratedClips = fillerDB.assertGeneratedClips = items => fillerGenerator.assertClipReferences(items);
 const browserPlayer = browserTv({
     getChannel: number => channelService.getChannel(number),
     binary: () => db['ffmpeg-settings'].find()[0].ffmpegPath,

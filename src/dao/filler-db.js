@@ -59,6 +59,7 @@ class FillerDB {
                     return false;
                 }
             }
+            await this.assertGeneratedClips?.(json.content);
             await this.writeFiller(id, json);
             return true;
         });
@@ -90,6 +91,62 @@ class FillerDB {
                 generatedClipId: clip.id, key: `generated:${clip.id}`, commercials: [],
             }];
             return { ...current, content };
+        });
+    }
+
+    withGeneratedClipUsage(id, operation) {
+        return this.mutate(() => {
+            const inspect = async () => {
+                const matches = item => item?.generatedClipId === id;
+                const listEdits = [];
+                for (const listId of (await this.getAllFillerIds()).sort()) {
+                    const list = await this.$loadFiller(listId);
+                    if (!list || !Array.isArray(list.content)) throw new Error('Cannot read filler list.');
+                    const content = list.content.filter(item => !matches(item));
+                    if (content.length !== list.content.length) listEdits.push({ list, content });
+                }
+
+                const channelEdits = [];
+                const channels = [];
+                const affectedLists = new Set(listEdits.map(({ list }) => list.id));
+                const numbers = await this.channelService.channelDB.getAllChannelNumbers();
+                for (const number of [...numbers].sort((a, b) => a - b)) {
+                    const channel = await this.channelService.channelDB.getChannel(number);
+                    if (!channel) throw new Error('Cannot read channel.');
+                    const fallback = (channel.fallback ?? []).filter(item => !matches(item));
+                    const direct = (channel.programs ?? []).filter(matches).length;
+                    const fallbackCount = (channel.fallback ?? []).length - fallback.length;
+                    const activeBreak = matches(channel._hardBreaks?.clip);
+                    const assignedLists = (channel.fillerCollections ?? []).filter(list => affectedLists.has(list.id))
+                        .map(list => list.id).sort();
+                    if (direct || fallbackCount || activeBreak || assignedLists.length) {
+                        channels.push({ number, name: channel.name, fallback: fallbackCount, programming: direct,
+                            activeBreak, lists: assignedLists, id: channel._channelId });
+                    }
+                    if (direct || fallbackCount || activeBreak) {
+                        const next = { ...channel, fallback };
+                        if (fallbackCount && !fallback.length && next.offlineMode === 'clip') next.offlineMode = 'pic';
+                        if (direct) next.programs = channel.programs.map(item => matches(item)
+                            ? { isOffline: true, duration: item.duration } : item);
+                        channelEdits.push({ next, activeBreak });
+                    }
+                }
+
+                const lists = listEdits.map(({ list, content }) => ({
+                    id: list.id, name: list.name, count: list.content.length - content.length,
+                }));
+                return operation({ lists, channels }, async () => {
+                    for (const { next, activeBreak } of channelEdits) {
+                        await this.channelService.saveGeneratedClipRemoval(next, activeBreak);
+                    }
+                    for (const { list, content } of listEdits) {
+                        await this.writeFiller(list.id, { ...list, content });
+                    }
+                    for (const channel of channels) this.channelService.clearFillerDecision(channel.number);
+                });
+            };
+            const recovery = this.channelService.recovery;
+            return recovery ? recovery.run(inspect) : inspect();
         });
     }
 

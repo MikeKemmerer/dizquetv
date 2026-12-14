@@ -68,6 +68,7 @@ src/services/weather-forecast.js
 src/services/media-diagnostics.js
 src/services/filler-generator.js
 src/services/filler-render.js
+src/services/filler-text.js
 src/services/source-background-worker.js
 src/services/source-generations.js
 src/services/source-recipe-planner.js

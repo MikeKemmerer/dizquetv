@@ -2,7 +2,8 @@ const fs = require('node:fs/promises');
 const { createReadStream, createWriteStream } = require('node:fs');
 const { pipeline } = require('node:stream/promises');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
+const { forgetGeneratedClip } = require('../channel-cache');
 const { UUID, MAX_AUDIO_MS, MAX_FILE, RATE, WIDTH, HEIGHT, BYTES_PER_FRAME,
     failure, recipeFrom, mixAudio, runFfmpeg, renderFiller } = require('./filler-render');
 
@@ -11,7 +12,7 @@ const AUDIO_INPUT_MAX = 64 * 1024 * 1024;
 const LIBRARY_MAX = 512 * 1024 * 1024;
 const INPUT_MAX_COUNT = 16;
 const INPUT_TTL = 60 * 60 * 1000;
-const SAVED_STATES = new Set(['queued', 'rendering', 'ready', 'canceled', 'failed']);
+const SAVED_STATES = new Set(['queued', 'rendering', 'ready', 'canceled', 'failed', 'deleting']);
 
 async function writeRecord(folder, id, value) {
     const temporary = path.join(folder, `${id}.next`);
@@ -93,6 +94,9 @@ class FillerGenerator {
             let record;
             try { record = JSON.parse(await fs.readFile(file, 'utf8')); } catch { continue; }
             if (record?.id !== id || !SAVED_STATES.has(record.state)) continue;
+            if (record.state === 'deleting') {
+                try { await this.removeClipFiles(id); continue; } catch { /* Allow retry if the file is in use. */ }
+            }
             if (['queued', 'rendering'].includes(record.state)) {
                 record.state = 'failed';
                 record.error = 'FILLER_INTERRUPTED';
@@ -324,6 +328,46 @@ class FillerGenerator {
         const file = path.join(this.assets, `${record.id}.mp4`);
         if (!(await fs.lstat(file).catch(() => null))?.isFile()) throw failure('FILLER_JOB_NOT_FOUND', 404);
         return { record, file };
+    }
+
+    async removeClipFiles(id) {
+        await fs.rm(path.join(this.assets, `${id}.mp4`), { force: true });
+        await fs.rm(path.join(this.assets, `${id}.json`), { force: true });
+        this.jobs.delete(id);
+    }
+
+    async assertClipReferences(items) {
+        if (!Array.isArray(items)) return;
+        const ids = new Set();
+        for (const item of items) {
+            if (item?.generatedClipId !== undefined) ids.add(item.generatedClipId);
+        }
+        for (const id of ids) {
+            try { await this.asset(id); }
+            catch (error) {
+                if (error.code !== 'FILLER_JOB_NOT_FOUND') throw error;
+                const unavailable = failure('FILLER_CLIP_REMOVED', 409);
+                unavailable.message = 'A generated clip is no longer available. Remove it from this draft and try again.';
+                throw unavailable;
+            }
+        }
+    }
+
+    async reviewClipDeletion(id, fillerDB, revision) {
+        await this.ready();
+        return this.serialize(async () => {
+            const job = this.jobs.get(id);
+            if (!job || !['ready', 'deleting'].includes(job.record.state)) throw failure('FILLER_JOB_NOT_FOUND', 404);
+            return fillerDB.withGeneratedClipUsage(id, async (usage, detach) => {
+                const version = createHash('sha256').update(JSON.stringify([id, usage])).digest('hex');
+                if (revision === undefined) return { ...usage, revision: version };
+                if (revision !== version) throw failure('FILLER_USAGE_CHANGED', 409);
+                await detach();
+                forgetGeneratedClip(id);
+                if (job.record.state !== 'deleting') await this.persist(job, 'deleting');
+                await this.removeClipFiles(id);
+            });
+        });
     }
 
     async stop() {

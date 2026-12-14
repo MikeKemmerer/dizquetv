@@ -200,8 +200,12 @@ async function durableSchedule() {
         const resumed = await schedule.checkpoint(9, expected, returnAt, { running: true, forPlayback: true });
         assert.deepEqual([resumed.selection.lineup.generatedClipId, resumed.selection.lineup.start,
             resumed.selection.lineup.streamDuration], [clip.generatedClipId, 500, 1500]);
-        const tail = await schedule.checkpoint(9, expected, returnAt + 1500, { running: true, forPlayback: true });
+        service.assertGeneratedClips = async () => {
+            throw Object.assign(new Error('Deleted clip'), { code: 'FILLER_CLIP_REMOVED' });
+        };
+        const tail = await schedule.checkpoint(9, expected, returnAt + 1500, firstView);
         assert.deepEqual([tail.selection.lineup.type, tail.selection.lineup.streamDuration], ['offline', 6000]);
+        delete service.assertGeneratedClips;
         const continued = await schedule.checkpoint(9, expected, returnAt + 7500, { running: true, forPlayback: true });
         assert.deepEqual([continued.selection.lineup.type, continued.selection.lineup.start], ['program', 70000]);
         const renamed = await service.saveChannel(9, { ...fixture, name: 'Renamed' }, { expected });

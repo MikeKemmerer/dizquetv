@@ -53,6 +53,7 @@ async function run() {
     let fillerDecisionMode = 'empty'
     let sourceMode = 'disabled', failSourceSave = false, sourceChecks = 0
     const generatorJobs = []
+    let fillerInUse = false, clipDeletes = 0
     let generatorInputs = 0
     let exposeGenreSample = false
     let releaseLogo
@@ -217,9 +218,22 @@ async function run() {
                 if (pathname === '/api/ffmpeg-settings') return send(200, { targetResolution: '1920x1080' })
                 if (pathname === '/api/fillers') return send(200, [])
                 if (pathname === '/api/filler-generator/jobs') return send(200, generatorJobs)
-                if (process.env.FILLER_CLIP_FIXTURE_PATH &&
+                if (req.method === 'GET' && process.env.FILLER_CLIP_FIXTURE_PATH &&
                     generatorJobs.some(job => pathname === `/api/filler-generator/clips/${job.id}`)) {
                     return send(200, fs.readFileSync(process.env.FILLER_CLIP_FIXTURE_PATH), 'video/mp4')
+                }
+                if (generatorJobs.some(job => pathname === `/api/filler-generator/clips/${job.id}/usage`)) {
+                    return send(200, { revision: fillerInUse ? 'used' : 'unused',
+                        lists: fillerInUse ? [{ id: 'list-1', name: 'Evening filler' }] : [],
+                        channels: fillerInUse ? [{ number: 7, name: 'Evening channel', fallback: 1 }] : [] })
+                }
+                if (req.method === 'DELETE' && generatorJobs.some(job => pathname === `/api/filler-generator/clips/${job.id}`)) {
+                    clipDeletes++
+                    if (req.headers['x-filler-usage-revision'] !== (fillerInUse ? 'used' : 'unused')) {
+                        return send(409, { error: 'FILLER_USAGE_CHANGED' })
+                    }
+                    generatorJobs.splice(generatorJobs.findIndex(job => pathname.endsWith(job.id)), 1)
+                    return send(204)
                 }
                 if (pathname === '/api/filler-generator/inputs/audio' && req.method === 'POST') {
                     for await (const _ of req) { /* Synthetic fixture only. */ }
@@ -1209,7 +1223,27 @@ async function run() {
         await page.locator('.filler-generator-entry summary').click()
         const composer = page.locator('.filler-generator')
         await composer.getByLabel('Clip name').fill('Station ID')
-        await composer.getByLabel('Text 1', { exact: true }).fill('Now broadcasting')
+        const firstCue = composer.getByLabel('Text 1', { exact: true })
+        const frame = composer.locator('.filler-frame')
+        const frameText = frame.locator('.filler-frame-text')
+        await firstCue.fill('Your programming will resume shortly')
+        assert.deepEqual(await frameText.locator('div').allTextContents(), ['Your programming', 'will resume shortly'])
+        for (const width of [1280, 320]) {
+            await page.setViewportSize({ width, height: 720 })
+            assert(await frameText.evaluate(text => {
+                const frameWidth = text.parentElement.clientWidth
+                return Math.abs(parseFloat(getComputedStyle(text).fontSize) / frameWidth - .0625) < .001 &&
+                    getComputedStyle(text).textAlign === 'center' &&
+                    text.scrollWidth <= text.clientWidth
+            }))
+        }
+        await composer.getByLabel('Placement').selectOption('lower')
+        assert.equal(await frameText.evaluate(text => getComputedStyle(text).textAlign), 'left')
+        await composer.getByLabel('Placement').selectOption('center')
+        await firstCue.fill('1\n2\n3\n4\n5\n6\n7')
+        await frame.getByText('Use fewer lines or split the message into two text cues.').waitFor()
+        await firstCue.fill('Now broadcasting')
+        await page.setViewportSize({ width: 1280, height: 720 })
         const trackInput = composer.getByLabel('Upload audio')
         for (const name of ['First.wav', 'Second.wav']) {
             await trackInput.setInputFiles({ name, mimeType: 'audio/wav',
@@ -1285,6 +1319,30 @@ async function run() {
         }
         await page.setViewportSize({ width: 320, height: 720 })
         await assertFits(page)
+        const deleteClip = composer.getByRole('button', { name: 'Delete clip', exact: true })
+        const deleteDialog = page.getByRole('dialog', { name: 'Delete generated clip?' })
+        const keepClip = deleteDialog.getByRole('button', { name: 'Cancel' })
+        await deleteClip.press('Enter')
+        await deleteDialog.waitFor()
+        assert(await keepClip.evaluate(button => button === document.activeElement))
+        assert.equal(await deleteDialog.getByRole('list').count(), 0)
+        await page.keyboard.press('Escape')
+        await deleteDialog.waitFor({ state: 'hidden' })
+        assert.equal(clipDeletes, 0)
+        assert(await deleteClip.evaluate(button => button === document.activeElement))
+        await deleteClip.click()
+        await deleteDialog.waitFor()
+        assert.equal(await deleteDialog.getByRole('list').count(), 0)
+        fillerInUse = true
+        await deleteDialog.getByRole('button', { name: 'Delete clip', exact: true }).click()
+        await composer.getByText('Clip usage changed.', { exact: false }).waitFor()
+        assert.equal(generatorJobs.length, 1)
+        await deleteClip.click()
+        await deleteDialog.getByText('Evening filler', { exact: true }).waitFor()
+        await deleteDialog.getByText('Evening channel', { exact: true }).waitFor()
+        await deleteDialog.getByRole('button', { name: 'Delete clip', exact: true }).click()
+        await composer.getByText('Generated clip deleted.', { exact: true }).waitFor()
+        assert.equal(generatorJobs.length, 0)
         await page.goto(`${origin}/#!/channels`)
         await page.getByRole('button', { name: 'Create channel' }).click()
         await editor.locator('#channelNumber').fill('37')

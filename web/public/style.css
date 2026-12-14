@@ -74,6 +74,7 @@
 .filler-generator :is(input, select, textarea) { min-inline-size: 0; }
 .filler-generator :focus-visible { outline: 2px solid var(--ui-action); outline-offset: 2px; }
 .filler-frame {
+  container-type: inline-size;
   display: grid;
   position: relative;
   align-items: center;
@@ -84,13 +85,23 @@
   color: white;
   overflow: hidden;
   text-align: center;
-  padding: var(--ui-space);
 }
 .filler-frame[data-look=gradient] { background: linear-gradient(120deg, #10243b, #214a63); }
 .filler-frame[data-look=pattern] { background: repeating-linear-gradient(135deg, #142643 0 1rem, #213854 1rem 2rem); }
-.filler-frame[data-position=lower] { align-items: end; padding-block-end: 10%; }
 .filler-frame img { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: cover; filter: brightness(.42); }
-.filler-frame span { z-index: 1; font-weight: 600; white-space: pre-line; overflow-wrap: anywhere; max-inline-size: 100%; }
+.filler-frame > span { z-index: 1; padding: var(--ui-space); }
+.filler-frame-text {
+  position: absolute;
+  inset-inline: var(--filler-inset);
+  font-size: clamp(.75rem, calc(var(--filler-font) * .5vw), 2.5rem);
+  font-weight: 600;
+  white-space: nowrap;
+  text-align: center;
+}
+@supports (font-size: 1cqi) {
+  .filler-frame-text { font-size: calc(var(--filler-font) * 1cqi); }
+}
+.filler-frame[data-position=lower] .filler-frame-text { text-align: left; }
 .filler-cue { display: flex; gap: var(--ui-gap); align-items: end; inline-size: 100%; }
 .filler-cue label { flex: 1; min-inline-size: 0; }
 .filler-icon { min-inline-size: var(--ui-control-size); min-block-size: var(--ui-control-size); padding: 0; }
@@ -122,6 +133,20 @@
 .filler-video-dialog { border: 0; border-radius: .5rem; inline-size: min(52rem, calc(100% - var(--ui-space))); }
 .filler-video-dialog::backdrop { background: rgb(0 0 0 / .6); }
 .filler-video-dialog video { display: block; inline-size: 100%; aspect-ratio: 16 / 9; background: black; }
+.filler-delete-action { margin-block-start: var(--ui-space); }
+.filler-delete-dialog {
+  border: 0;
+  border-radius: .5rem;
+  inline-size: min(32rem, calc(100% - var(--ui-space)));
+  padding: var(--ui-space);
+  color: var(--ui-text, #212529);
+  background: var(--ui-surface, white);
+  overflow-wrap: anywhere;
+}
+.filler-delete-dialog:modal { overscroll-behavior: contain; }
+.filler-delete-dialog::backdrop { background: rgb(0 0 0 / .6); overflow: hidden; overscroll-behavior: contain; }
+.filler-delete-buttons { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--ui-section); }
+.filler-delete-buttons .btn { min-block-size: var(--ui-control-size); }
 @media (pointer: coarse) {
   .filler-generator :is(.filler-icon, .btn, input[type=range]) { min-block-size: 3rem; }
   .filler-generator .filler-icon { min-inline-size: 3rem; }
