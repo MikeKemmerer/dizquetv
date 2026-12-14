@@ -582,12 +582,19 @@ The Guide channel shows the same cached listings as the web guide in a
 programming (for example `America/Los_Angeles`); it defaults to the server's
 local timezone. This changes only the display, not airing times. The station
 list advances one row at a time when there are more than eight stations.
-Music channels can show album artwork, a waveform or a black screen. Set
-**Playback order** to **Playlist order** (the default) or **Shuffle each loop**.
+Music channels can show album artwork, a waveform or a black screen. For any
+generated channel with a Plex playlist, set **Playback order** to
+**Playlist order** (the default) or **Shuffle each loop**.
 Choose any connection already linked in **Settings → Plex**; only audio
 playlists accessible to that connection are shown. Switching back to saved
 programming restores the existing lineup. Use **Save channel source**
 to apply the choice without changing the saved lineup.
+
+As generated channels play Plex music, the server caches complete song downloads
+in its data directory under `cache/generated-music`. The cache survives server
+restarts, holds up to 512 MiB or 512 tracks, and refreshes tracks older than
+seven days. It does not pre-download playlists or make them available offline:
+playlist membership and Plex profile access are still checked.
 
 For **US weather**, search by city (optionally with its state) or five-digit
 ZIP code, then add a match to the forecast rotation. You can also enter
@@ -625,9 +632,13 @@ results are cached for up to 30 seconds per connection. This does not grant
 users access to the channel editor or provide per-viewer playback access control.
 
 Use **Browser TV** in the top navigation for the dedicated TV page. Select a
-channel and choose **Watch fullscreen** with the pointer or keyboard. If the
-browser denies fullscreen, the TV page still fills the window. **Back to Player**
+channel and choose **Watch selected channel** to play in the browser window.
+Use the video's own controls for video-only fullscreen, or **Enter fullscreen**
+to keep the TV controls and guide available in fullscreen. **Back to Player**
 returns to the existing external-player and embedded playback controls.
+
+**Settings > Appearance** offers Light (classic), Dark, and System. The choice
+applies across the site and is saved in this browser, not on the server.
 
 The capture launcher, `tools/weatherstar-capture.cjs`, is mounted read-only
 and run with `node /capture.cjs` inside the ws4channels image in place of its

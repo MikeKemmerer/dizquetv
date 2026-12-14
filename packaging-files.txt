@@ -63,6 +63,7 @@ src/services/hard-break-schedule.js
 src/services/generated-channel.js
 src/services/generated-guide.js
 src/services/generated-music.js
+src/services/generated-music-cache.js
 src/services/plex-home-music.js
 src/services/weather-forecast.js
 src/services/media-diagnostics.js
@@ -88,6 +89,7 @@ src/throttler.js
 src/video.js
 src/xmltv.js
 web/app.js
+web/public/appearance.js
 web/public/index.html
 web/public/locales/en/main.json
 web/public/style.css
@@ -125,6 +127,7 @@ web/vue/schedules/template-parts.js
 web/vue/schedules/time-editor.js
 web/vue/schedules/time-slots-schedule-editor.js
 web/vue/schedules/time-template.js
+web/vue/settings/appearance.js
 web/vue/settings/bridge.js
 web/vue/settings/ffmpeg-settings.js
 web/vue/settings/hdhr-settings.js

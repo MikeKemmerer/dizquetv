@@ -2,15 +2,19 @@ const MIME = 'video/mp4; codecs="avc1.42C01F, mp4a.40.2"';
 const defaults = { next: 'PageDown', previous: 'PageUp', quieter: 'ArrowDown', louder: 'ArrowUp',
     guide: 'g', settings: 's', fullscreen: 'f' };
 const controls = { next: 'Next channel', previous: 'Previous channel', quieter: 'Quieter', louder: 'Louder',
-    guide: 'Guide', settings: 'Settings', fullscreen: 'Fullscreen' };
+    guide: 'Guide', settings: 'Settings', fullscreen: 'Fullscreen', info: 'Info' };
 
 function keysFromStorage() {
     try {
         const keys = JSON.parse(localStorage.getItem('dizquetv-browser-tv-keys'));
         const values = Object.keys(defaults).map(key => keys?.[key]);
-        if (values.every(validKey) && new Set(values).size === values.length) return keys;
+        if (values.every(validKey) && new Set(values).size === values.length) {
+            const info = validKey(keys.info) && !values.includes(keys.info) ? keys.info :
+                [...'iabcdefghijklmnopqrstuvwxyz'].find(key => !values.includes(key));
+            return { ...Object.fromEntries(Object.keys(defaults).map(key => [key, keys[key]])), info };
+        }
     } catch { /* Local preferences are optional. */ }
-    return { ...defaults };
+    return { ...defaults, info: 'i' };
 }
 
 function validKey(key) {
@@ -87,12 +91,31 @@ module.exports = {
     name: 'BrowserTv',
     props: { channels: Array, selected: [Number, String], dizquetv: Object, dedicated: Boolean },
     data: () => ({ channel: null, status: '', error: '', fit: 'contain', panel: '', guide: {},
-        lowerThird: false, keys: keysFromStorage(), keyError: '', muted: false, isFullscreen: false, fullscreenNotice: '' }),
+        infoMode: '', infoSample: null, scheduleTime: null,
+        keys: keysFromStorage(), keyError: '', muted: false, isFullscreen: false, fullscreenNotice: '' }),
     computed: {
         supported() { return typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(MIME); },
         current() { return this.channels.find(item => String(item.id) === String(this.channel)); },
         options() { return Object.entries(controls); },
         stations() { return this.channels.filter(item => item.id !== undefined); },
+        airing() {
+            const sample = this.infoSample;
+            if (!sample || this.scheduleTime >= sample.freshUntil ||
+                !(sample.start <= this.scheduleTime && this.scheduleTime < sample.stop)) return null;
+            return sample.program;
+        },
+        airtime() {
+            if (!this.airing) return '';
+            const { start, stop, timeZone } = this.infoSample;
+            const format = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit',
+                ...(timeZone ? { timeZone, timeZoneName: 'short' } : {}) });
+            return `${format.format(start)} – ${format.format(stop)}`;
+        },
+        progress() {
+            if (!this.airing) return 0;
+            const { start, stop } = this.infoSample;
+            return Math.floor((this.scheduleTime - start) / (stop - start) * 100);
+        },
     },
     mounted() { this.$el.ownerDocument?.addEventListener('fullscreenchange', this.syncFullscreen); },
     beforeUnmount() {
@@ -113,15 +136,14 @@ module.exports = {
             const player = this.$refs.video;
             player.src = this.mediaUrl;
             player.play().catch(() => {});
-            this.loadGuide();
+            if (this.panel === 'guide') this.loadGuide();
             try {
                 await streamInto(player, media, number, signalController.signal);
             } catch (error) {
                 if (!signalController.signal.aborted) { this.error = error.message; this.stop(); }
             }
         },
-        startFullscreen() {
-            if (!this.isFullscreen) this.fullscreen();
+        startWatching() {
             this.watch();
             this.$nextTick(() => this.$refs.stage?.focus());
         },
@@ -132,7 +154,7 @@ module.exports = {
         },
         stopWatching() {
             this.stop();
-            if (this.dedicated) this.$nextTick(() => this.$refs.fullscreenButton?.focus());
+            if (this.dedicated) this.$nextTick(() => this.$refs.watchButton?.focus());
         },
         async loadGuide() {
             try { this.guide = (await this.dizquetv.getNowNext()).channels || {}; }
@@ -141,14 +163,77 @@ module.exports = {
         onPlaying() {
             if (this.channel === null || !this.status) return;
             this.status = '';
-            this.lowerThird = true;
-            this.lowerTimer = setTimeout(() => { this.lowerThird = false; }, 5000);
+            if (this.panel || this.infoMode) return;
+            this.openInfo('auto');
+            this.infoDismiss = setTimeout(() => this.closeInfo(), 5000);
+        },
+        openInfo(mode) {
+            clearTimeout(this.infoDismiss);
+            this.panel = '';
+            this.infoMode = mode;
+            if (!this.infoClock) {
+                this.refreshInfo();
+                this.infoClock = setInterval(this.updateInfoClock, 1000);
+            }
+        },
+        toggleInfo() {
+            if (this.infoMode === 'pinned') return this.closeInfo();
+            this.openInfo('pinned');
+            this.$nextTick(() => {
+                if (this.infoMode === 'pinned') this.$refs.banner?.focus({ preventScroll: true });
+            });
+        },
+        closeInfo() {
+            const banner = this.$refs.banner;
+            if (banner?.ownerDocument && banner.contains(banner.ownerDocument.activeElement)) this.$refs.infoButton?.focus();
+            clearTimeout(this.infoDismiss);
+            clearInterval(this.infoClock);
+            this.infoClock = null;
+            this.infoRequest?.abort();
+            this.infoRequest = null;
+            this.infoMode = '';
+            this.infoSample = null;
+            this.scheduleTime = null;
+        },
+        async refreshInfo() {
+            this.infoRequest?.abort();
+            const request = new AbortController();
+            this.infoRequest = request;
+            const timeout = setTimeout(() => request.abort(), 4000);
+            const number = this.channel;
+            try {
+                const data = await this.dizquetv.getNowNext(number, request.signal);
+                if (request.signal.aborted || this.infoRequest !== request) return;
+                const { sampledAt, updatedAt, freshUntil, timeZone } = data;
+                if (!Number.isFinite(sampledAt) || !Number.isFinite(updatedAt) || updatedAt > sampledAt ||
+                    !Number.isFinite(freshUntil) || freshUntil <= sampledAt) return;
+                const listing = data.channels?.[number];
+                const program = listing?.now;
+                const start = Date.parse(program?.start);
+                const stop = Date.parse(program?.stop);
+                const boundary = start <= sampledAt && sampledAt < stop ? stop : Date.parse(listing?.next?.start);
+                this.infoSample = { program, start, stop, timeZone, sampledAt, freshUntil,
+                    receivedAt: performance.now(), refreshAt: boundary > sampledAt ? Math.min(boundary, freshUntil) : freshUntil };
+                this.updateInfoClock();
+            } catch { /* Channel identity remains available without the guide. */ }
+            finally {
+                clearTimeout(timeout);
+                if (this.infoRequest === request) this.infoRequest = null;
+            }
+        },
+        updateInfoClock() {
+            const sample = this.infoSample;
+            if (!sample) return;
+            this.scheduleTime = sample.sampledAt + performance.now() - sample.receivedAt;
+            if (this.scheduleTime >= sample.refreshAt && !this.infoRequest) {
+                this.infoSample = null;
+                this.refreshInfo();
+            }
         },
         stop() {
             this.connection?.abort();
             this.connection = null;
-            clearTimeout(this.lowerTimer);
-            this.lowerThird = false;
+            this.closeInfo();
             const player = this.$refs.video;
             if (this.mediaUrl) {
                 player?.removeAttribute('src');
@@ -178,6 +263,7 @@ module.exports = {
             if (index >= 0 && options.length > 1) this.watch(options[(index + step + options.length) % options.length].id);
         },
         togglePanel(name) {
+            if (this.infoMode) this.closeInfo();
             this.panel = this.panel === name ? '' : name;
             if (this.panel === 'guide') this.loadGuide();
         },
@@ -195,8 +281,8 @@ module.exports = {
         },
         keydown(event) {
             if (this.channel === null || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-                event.target.closest(this.dedicated ? 'input, textarea, select, [contenteditable]' :
-                    'input, textarea, select, [contenteditable], button, a')) return;
+                event.target.closest('input, textarea, select, [contenteditable]') ||
+                (!this.dedicated && event.key !== this.keys.info && event.target.closest('button, a'))) return;
             const action = Object.keys(this.keys).find(name => this.keys[name] === event.key);
             if (!action) return;
             event.preventDefault();
@@ -204,7 +290,10 @@ module.exports = {
             else if (action === 'quieter' || action === 'louder') {
                 const player = this.$refs.video;
                 player.volume = Math.min(1, Math.max(0, player.volume + (action === 'louder' ? .05 : -.05)));
-            } else if (action === 'fullscreen') this.fullscreen();
+            }             else if (action === 'fullscreen') this.fullscreen();
+            else if (action === 'info') {
+                if (!event.repeat) this.toggleInfo();
+            }
             else this.togglePanel(action);
         },
     },
@@ -213,8 +302,8 @@ module.exports = {
   <header v-if="dedicated" class="browser-tv-header">
     <h1 id="browser-tv-heading">Browser TV</h1>
     <slot name="tuner"></slot>
-    <button v-if="supported && channel === null" ref="fullscreenButton" type="button" class="btn btn-primary" :disabled="selected === undefined"
-      @click="startFullscreen">{{ isFullscreen ? 'Watch selected channel' : 'Watch fullscreen' }}</button>
+    <button v-if="supported && channel === null" ref="watchButton" type="button" class="btn btn-primary" :disabled="selected === undefined"
+      @click="startWatching">Watch selected channel</button>
     <button v-if="supported && channel !== null && selected !== undefined && String(channel) !== String(selected)" type="button"
       class="btn btn-primary" @click="watch()">Tune selected channel</button>
     <button v-if="supported && (channel !== null || isFullscreen)" type="button" class="btn btn-secondary"
@@ -226,11 +315,22 @@ module.exports = {
   <div ref="stage" :hidden="channel === null && !dedicated" class="browser-tv-stage" tabindex="0" role="region" aria-label="TV playback and shortcuts" @keydown="!dedicated && keydown($event)">
     <div class="browser-tv-frame">
       <video ref="video" :hidden="dedicated && channel === null" controls playsinline preload="none" :style="{ objectFit: fit }" @playing="onPlaying" @volumechange="muted = $event.target.muted"></video>
-      <p v-if="dedicated && channel === null" class="browser-tv-idle">Choose a channel and select Watch fullscreen.</p>
-      <div v-if="lowerThird && current" class="browser-tv-lower">
-        <strong>{{ current.description }}</strong>
-        <span>{{ guide[channel]?.now?.title || 'Guide information unavailable' }}</span>
-      </div>
+      <p v-if="dedicated && channel === null" class="browser-tv-idle">Choose a channel and select Watch selected channel.</p>
+      <section v-show="infoMode" ref="banner" id="browser-tv-info" class="browser-tv-info" aria-label="Program information"
+        :tabindex="infoMode === 'pinned' ? -1 : null" :class="{ 'browser-tv-info-auto': infoMode === 'auto' }">
+        <strong>{{ current?.description || ('Channel ' + channel) }}</strong>
+        <template v-if="airing">
+          <h2>{{ airing.title }}</h2>
+          <p v-if="airing.episodeTitle">{{ airing.episodeTitle }}</p>
+          <div class="browser-tv-airtime">
+            <span>{{ airtime }}</span>
+            <label>Schedule progress <progress :value="progress" max="100"></progress></label>
+          </div>
+          <p v-if="airing.summary">{{ airing.summary }}</p>
+        </template>
+        <p v-else>Program information unavailable</p>
+        <button v-if="infoMode === 'pinned'" type="button" class="btn btn-secondary" @click="closeInfo">Close info</button>
+      </section>
     </div>
     <p v-if="status" role="status">{{ status }}</p>
     <p v-if="dedicated && current" class="browser-tv-station">{{ current.description }}</p>
@@ -239,6 +339,8 @@ module.exports = {
       <button type="button" class="btn btn-secondary" @click="change(1)">Next channel</button>
       <button v-if="!dedicated" type="button" class="btn btn-secondary" @click="fullscreen">{{ isFullscreen ? 'Exit fullscreen' : 'Fullscreen' }}</button>
       <button v-if="dedicated" type="button" class="btn btn-secondary" :aria-pressed="muted" @click="$refs.video.muted = !muted">Mute</button>
+      <button ref="infoButton" type="button" class="btn btn-secondary" :aria-expanded="!!infoMode" aria-controls="browser-tv-info"
+        @click="toggleInfo">Info</button>
       <button ref="guideButton" type="button" class="btn btn-secondary" :aria-expanded="panel === 'guide'" @click="togglePanel('guide')">Guide</button>
       <button type="button" class="btn btn-secondary" :aria-expanded="panel === 'settings'" @click="togglePanel('settings')">Quick settings</button>
       <button type="button" class="btn btn-secondary" @click="stopWatching">Stop watching</button>

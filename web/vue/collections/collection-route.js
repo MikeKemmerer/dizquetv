@@ -65,7 +65,7 @@ function fillerProgramStyle(program, dash) {
         width: `${width}%`,
         height: '1.3em',
         marginRight: `${5 - width + 0.01}%`,
-        background: 'rgb(255, 255, 255)',
+        background: 'var(--ui-surface, white)',
         border: `1px ${dash ? 'dashed' : 'solid'} black`,
         marginTop: top === 0 ? '1px' : `${top}px`,
         marginBottom: '1px',

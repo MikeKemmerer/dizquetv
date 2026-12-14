@@ -10,6 +10,7 @@ const { router } = require('../src/video');
 const { browserTv } = require('../src/services/browser-tv');
 const { GeneratedChannels, configureGenerated, weatherBoard, weatherstarSource } = require('../src/services/generated-channel');
 const { generatedMusic } = require('../src/services/generated-music');
+const { generatedMusicCache } = require('../src/services/generated-music-cache');
 const { guideCells, guideBoard, guideDisplay, guideWindow } = require('../src/services/generated-guide');
 const TVGuideService = require('../src/services/tv-guide-service');
 
@@ -91,7 +92,11 @@ async function run() {
     }
     await assert.rejects(configureGenerated({ type: 'weatherstar', zip: '02108', url: env.DIZQUETV_WS4KP_ORIGIN }),
         /capture origin/);
-    await homePlaylists();
+    const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'dizquetv-music-cache-test-'));
+    try {
+        await homePlaylists(path.join(cacheRoot, 'plex'));
+        await cachePlayback(path.join(cacheRoot, 'tracks'));
+    } finally { await fs.rm(cacheRoot, { recursive: true, force: true }); }
 
     const music = { id: 'shared', playlist: '7' };
     const definition = { type: 'music', visual: 'black', music };
@@ -106,10 +111,20 @@ async function run() {
         });
     }
 
+    for (const settings of [{ type: 'guide' }, { type: 'weather', locations }, { type: 'weatherstar', zip: '02108' }]) {
+        const configure = options => configureGenerated({ ...settings, ...options }, provider, () => true);
+        assert.deepEqual(await configure({ music }), { ...settings, music: { ...music, access: 'synthetic-grant' } });
+        assert.deepEqual(await configure({ music, playbackOrder: 'shuffle' }),
+            { ...settings, music: { ...music, access: 'synthetic-grant' }, playbackOrder: 'shuffle' });
+        assert.deepEqual(await configure({ playbackOrder: 'shuffle' }), settings);
+        await assert.rejects(configure({ music, playbackOrder: 'invalid' }), /playlist order or shuffle/);
+    }
+
     const playlist = Object.freeze(['A', 'B', 'C']);
     for (const [type, playbackOrder, expected] of [
         ['music', undefined, 'ABCABC'], ['music', 'linear', 'ABCABC'],
-        ['music', 'shuffle', 'BCACAB'], ['guide', 'shuffle', 'ABCABC'], ['weatherstar', 'shuffle', 'ABCABC'],
+        ['music', 'shuffle', 'BCACAB'], ['guide', undefined, 'ABCABC'], ['guide', 'shuffle', 'BCACAB'],
+        ['weather', 'shuffle', 'BCACAB'], ['weatherstar', 'shuffle', 'BCACAB'],
     ]) {
         let cycles = 0;
         const job = { definition: { type, playbackOrder, music }, abort: new AbortController() };
@@ -134,13 +149,36 @@ async function run() {
         assert.equal(played.join(''), expected);
     }
 
+    for (const [type, playable, expected] of [
+        ['guide', ['A', 'C'], ['A', 'B', 'C', 'A', 'B', 'C']],
+        ['weather', ['B', 'C'], ['A', 'B', 'C', 'A', 'B', 'C']],
+        ['weather', [], ['A', 'B', 'C', undefined, 'A', 'B', 'C', undefined]],
+    ]) {
+        const job = { definition: { type, music }, abort: new AbortController() };
+        const playback = new GeneratedChannels({ music: { tracks: async () => playlist } });
+        const played = [];
+        playback.decode = async (_job, track) => {
+            played.push(track);
+            if (played.length === expected.length) job.stopped = true;
+            return playable.includes(track);
+        };
+        await playback.audio(job);
+        assert.deepEqual(played, expected, 'A failed track must not send the soundtrack back to track one');
+    }
+
     if (process.env.GENERATED_CHANNEL_INTEGRATION !== '1') {
         console.log('Generated channel validation, guide content and weather rotation checks passed.');
         return;
     }
     const binary = process.env.FFMPEG_PATH || 'ffmpeg';
     const audio = tone();
+    const laterAudio = tone(750);
     const bridgeFiles = await createBridgeFiles(binary);
+    const streamCacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dizquetv-stream-cache-test-'));
+    const streamCache = generatedMusicCache(streamCacheDir);
+    let releaseSlowTrack;
+    const slowTrack = new Promise(resolve => { releaseSlowTrack = resolve; });
+    let soundtrackDownloads = 0;
     let encoders = 0, tracks = 0, remuxes = 0;
     const generated = new GeneratedChannels({
         binary: () => binary, font: path.join(__dirname, '../resources/font.ttf'), now: () => now,
@@ -151,9 +189,18 @@ async function run() {
         forecast, music: {
             tracks: async bound => {
                 if (bound.unavailable) throw new Error('Synthetic grant unavailable');
-                return [{ bytes: audio.length, duration: 2000, title: 'Synthetic tone', artist: 'Fixture' }];
+                const playable = { bytes: audio.length, duration: 2000, title: 'Synthetic tone', artist: 'Fixture' };
+                return bound.skipBroken ? [playable, { ...playable, broken: true }, { ...playable, later: true }] : [playable];
             },
-            open: async () => { tracks++; return Readable.from([audio]); }, check() {},
+            open: async (bound, track, signal) => {
+                if (bound.delayed) await slowTrack;
+                tracks++;
+                return streamCache.open([Boolean(bound.skipBroken), Boolean(track.broken), Boolean(track.later)], track.bytes, async () => {
+                    if (bound.skipBroken && !track.broken) soundtrackDownloads++;
+                    return Readable.from([track.broken ? Buffer.from('not audio') : track.later ? laterAudio : audio]);
+                }, signal);
+            },
+            check() {},
             artwork: async () => Buffer.concat([Buffer.from('P6\n8 8\n255\n'), Buffer.alloc(8 * 8 * 3, 150)]),
         },
         launch(command, args, options) {
@@ -162,10 +209,11 @@ async function run() {
             return spawn(command, args, options);
         },
     });
-    const configs = [null, { type: 'guide', music: {} }, { type: 'weather', locations, music: {} },
+    const configs = [null, { type: 'guide', music: { skipBroken: true } }, { type: 'weather', locations, music: { skipBroken: true } },
         { type: 'music', visual: 'waveform', music: {} }, { type: 'music', visual: 'artwork', music: {} },
         ...Array.from({ length: 3 }, () => ({ type: 'weatherstar', zip: '02108' })),
-        { type: 'weatherstar', zip: '02108', music: {} }, { type: 'weatherstar', zip: '02108', music: { unavailable: true } }];
+        { type: 'weatherstar', zip: '02108', music: {} }, { type: 'weatherstar', zip: '02108', music: { unavailable: true } },
+        { type: 'music', visual: 'black', music: { delayed: true } }];
     const app = express();
     app.get('/zip/02108/stream/:file', (req, res) => {
         const file = bridgeFiles.get(req.params.file);
@@ -195,10 +243,10 @@ async function run() {
         decoder.once('error', reject);
         decoder.once('close', code => code === 0 ? resolve(output) : reject(new Error(`Decoder exited ${code}: ${error}`)));
     });
-    const listen = (number, route) => new Promise((resolve, reject) => {
-        const input = route === '/video' ? `${url}/video?channel=${number}` : `${url}/api/browser-tv/${number}`;
+    const listen = (number, route, duration = '3') => new Promise((resolve, reject) => {
+        const input = route === '/api/browser-tv' ? `${url}${route}/${number}` : `${url}${route}?channel=${number}`;
         const decoder = spawn(binary, ['-hide_banner', '-loglevel', 'error', '-i', input,
-            '-map', '0:v', '-t', '3', '-f', 'null', '-', '-map', '0:a', '-t', '3', '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '1',
+            '-map', '0:a', '-t', duration, '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '1',
             '-f', 's16le', 'pipe:1'], { signal: AbortSignal.timeout(25000) });
         const chunks = [];
         let error = '';
@@ -210,7 +258,15 @@ async function run() {
     try {
         assert.equal((await fetch(`${url}/radio?channel=1`)).status, 503);
         assert.equal((await fetch(`${url}/m3u8?channel=1`)).status, 409);
-        const [frames] = await Promise.all([watch(1, '/video', true), watch(1, '/stream'), watch(2)]);
+        const [frames, guideAudio, weatherAudio] = await Promise.all([
+            watch(1, '/video', true), listen(1, '/stream', '6'), listen(2, '/video', '6'),
+            watch(8),
+        ]);
+        assert.equal(remuxes, 1, 'WeatherStar must be available alongside both local generated encoders');
+        for (const pcm of [guideAudio, weatherAudio]) {
+            assert(toneLevel(pcm) > 40, 'The first soundtrack track failed to play');
+            assert(toneLevel(pcm.subarray(2.5 * 96000), 750) > 40, 'The soundtrack did not advance past the corrupt track');
+        }
         const hashes = frames.split('\n').filter(line => /^0,/.test(line)).map(line => line.split(',').at(-1).trim());
         assert(hashes.length >= 18, 'The rotated guide did not decode through the refresh');
         assert.notEqual(hashes[0], hashes.at(-1), 'The top station did not change on the ongoing stream');
@@ -222,7 +278,14 @@ async function run() {
         assert(tracks >= decoded + 4, 'Playback never continued into the next audio track');
         for (let i = 0; generated.active.size && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 20));
         assert.equal(generated.active.size, 0);
-        await Promise.all([watch(1, '/api/browser-tv'), watch(2, '/api/browser-tv')]);
+        const downloaded = soundtrackDownloads;
+        const browserSoundtracks = await Promise.all([listen(1, '/api/browser-tv', '6'), listen(2, '/api/browser-tv', '6')]);
+        for (const pcm of browserSoundtracks) {
+            assert(Array.from({ length: Math.floor(pcm.length / 96000) }, (_, index) =>
+                toneLevel(pcm.subarray(index * 96000), 750)).some(level => level > 40),
+            'Browser TV did not play the track after the corrupt one');
+        }
+        assert.equal(soundtrackDownloads, downloaded, 'Retuning downloaded already-cached soundtrack audio');
         for (let i = 0; generated.active.size && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 20));
         assert.equal((await fetch(`${url}/video?channel=6`)).status, 503);
         assert.equal((await fetch(`${url}/video?channel=7`)).status, 502);
@@ -241,6 +304,21 @@ async function run() {
         const silence = await listen(9, '/video');
         assert(silence.length >= 2 * 48000 * 2 && silence.every(byte => byte === 0),
             'Unavailable Plex music did not fall back to decodable silence');
+        const probe = new AbortController();
+        try {
+            const response = await fetch(`${url}/video?channel=10`, {
+                signal: AbortSignal.any([probe.signal, AbortSignal.timeout(6000)]),
+            });
+            assert.equal(response.status, 200, 'A pending Plex track must not stall video startup');
+            releaseSlowTrack();
+            const pcm = await listen(10, '/api/browser-tv', '6');
+            assert(Array.from({ length: Math.floor(pcm.length / 96000) }, (_, index) =>
+                toneLevel(pcm.subarray(index * 96000))).some(level => level > 40),
+            'Music must become audible after the pending track opens');
+        } finally {
+            releaseSlowTrack();
+            probe.abort();
+        }
     } finally {
         const deadline = setTimeout(() => {
             console.error('Generated channel shutdown did not drain');
@@ -253,17 +331,53 @@ async function run() {
                 server.close(resolve);
                 server.closeAllConnections();
             });
+            await fs.rm(streamCacheDir, { recursive: true, force: true });
         } finally { clearTimeout(deadline); }
     }
     console.log('Generated guide, weather and WeatherStar decoded through external and Browser TV routes; shared playback drained.');
 }
 
-async function homePlaylists() {
+async function readAudio(input) {
+    const chunks = [];
+    for await (const chunk of await input) chunks.push(chunk);
+    return Buffer.concat(chunks).toString();
+}
+
+async function cachePlayback(dir) {
+    let now = Date.now(), downloads = 0;
+    const newCache = () => generatedMusicCache(dir, { maxBytes: 8, maxAge: 10000, now: () => now });
+    const load = data => async () => { downloads++; return Readable.from([Buffer.from(data)]); };
+    const play = (cache, name, data, size = 4) => readAudio(cache.open([name], size, load(data)));
+    let cache = newCache();
+    assert.equal(await play(cache, 'one', '1111'), '1111');
+    cache = newCache();
+    assert.equal(await play(cache, 'one', 'xxxx'), '1111', 'A completed download must survive a restart');
+    assert.equal(downloads, 1);
+    const cancel = new AbortController();
+    const input = await cache.open(['cancelled'], 4, async () => Readable.from((async function* () {
+        yield Buffer.from('12');
+        cancel.abort();
+        yield Buffer.from('34');
+    })()), cancel.signal);
+    await assert.rejects(readAudio(input), { name: 'AbortError' });
+    assert.equal(await play(cache, 'cancelled', '1234'), '1234');
+    assert.equal(await play(cache, 'short', 'ab'), 'ab');
+    assert.equal(await play(cache, 'short', 'abcd'), 'abcd', 'A short transfer must not be cached');
+    assert.equal(await play(cache, 'one', '2222'), '2222', 'The oldest item must have been evicted');
+    now += 11000;
+    assert.equal(await play(cache, 'one', '3333'), '3333');
+    assert.equal(await play(cache, 'one', 'xxxx'), '3333', 'An expired track must be replaced');
+    const files = await fs.readdir(dir);
+    assert(files.every(name => /^[a-f0-9]{64}\.audio$/.test(name)));
+    assert(files.length <= 2);
+}
+
+async function homePlaylists(cacheDir) {
     let now = 0, allow = false, removed = false;
     const calls = [];
     const server = { name: 'Home', uri: 'https://plex.example', _sourceAccessId: 'grant-1', accessToken: 'owner-token' };
     const db = { getMusicConnections: () => [{ id: 'home', ...server }], getSourceConnection: id => id === 'home' ? server : null };
-    const makeMusic = () => generatedMusic(db, { now: () => now, enabled: () => allow,
+    const makeMusic = () => generatedMusic(db, { now: () => now, enabled: () => allow, cacheDir,
         cloud: async (route, token) => {
             assert.equal(token, server.accessToken);
             if (route === '/api/v2/user') return '<user id="1" homeAdmin="true" title="Owner"/>';
@@ -284,6 +398,7 @@ async function homePlaylists() {
         serverClient: (_id, token) => ({ get: async route => {
             calls.push([route, token]);
             if (route === '/') return { MediaContainer: { machineIdentifier: 'machine-id' } };
+            if (route === '/library/parts/7/file') return Readable.from([Buffer.alloc(100, token === 'second-token' ? 65 : 66)]);
             const Metadata = route.startsWith('/playlists?') ? [{ ratingKey: 7, playlistType: 'audio', title: token || 'owner' }] :
                 [{ type: 'track', duration: 2000, Media: [{ Part: [{ key: '/library/parts/7/file', size: 100 }] }] }];
             return { MediaContainer: { Metadata } };
@@ -312,14 +427,18 @@ async function homePlaylists() {
     assert.deepEqual(bound, { id: 'home', access: 'grant-1', playlist: '7', profile: '2', machine: 'machine-id' });
     assert.deepEqual(calls.slice(1).map(([, token]) => token), [undefined, 'third-token', 'second-token']);
     const [track] = await music.tracks(bound);
-    await music.open(bound, track);
+    assert.equal(await readAudio(music.open(bound, track)), 'A'.repeat(100));
     assert.deepEqual(calls.at(-1), ['/library/parts/7/file', 'second-token']);
+    const beforeHit = calls.length;
+    assert.equal(await readAudio(music.open(bound, track)), 'A'.repeat(100));
+    assert.equal(calls.length, beforeHit);
     assert.deepEqual(await music.playlists('home', '4'), [{ id: '7', name: 'profile-four-token' }]);
     const saved = JSON.parse(JSON.stringify(await music.bind('home', '7', '4')));
     assert.deepEqual(saved, { id: 'home', access: 'grant-1', playlist: '7', profile: '4', machine: 'machine-id' });
     const restarted = makeMusic();
     const [restartedTrack] = await restarted.tracks(saved);
-    await restarted.open(saved, restartedTrack);
+    assert.equal(await readAudio(restarted.open(saved, restartedTrack)), 'B'.repeat(100),
+        'The same part ID must not reuse audio fetched with a different profile');
     assert.deepEqual(calls.at(-1), ['/library/parts/7/file', 'profile-four-token']);
     removed = true;
     now += 31000;
@@ -328,9 +447,10 @@ async function homePlaylists() {
     assert.equal(calls.at(-1)[0], '/');
     server._sourceAccessId = 'different-grant';
     await assert.rejects(music.tracks(bound), /no longer authorized/);
+    await assert.rejects(music.open(bound, track), /no longer authorized/);
 }
 
-function toneLevel(pcm, frequency) {
+function toneLevel(pcm, frequency = 400) {
     let sine = 0, cosine = 0;
     for (let i = 0; i < 48000; i++) {
         const value = pcm.readInt16LE(i * 2), angle = i * 2 * Math.PI * frequency / 48000;
@@ -351,14 +471,14 @@ async function createBridgeFiles(binary) {
     } finally { await fs.rm(dir, { recursive: true, force: true }); }
 }
 
-function tone() {
+function tone(frequency = 400) {
     const wave = Buffer.alloc(44 + 48000 * 2 * 2);
     wave.write('RIFF', 0); wave.writeUInt32LE(wave.length - 8, 4);
     wave.write('WAVEfmt ', 8); wave.writeUInt32LE(16, 16);
     wave.writeUInt16LE(1, 20); wave.writeUInt16LE(1, 22); wave.writeUInt32LE(48000, 24);
     wave.writeUInt32LE(96000, 28); wave.writeUInt16LE(2, 32); wave.writeUInt16LE(16, 34);
     wave.write('data', 36); wave.writeUInt32LE(wave.length - 44, 40);
-    for (let i = 0; i < 96000; i++) wave.writeInt16LE(Math.round(1000 * Math.sin(i * Math.PI / 60)), 44 + i * 2);
+    for (let i = 0; i < 96000; i++) wave.writeInt16LE(Math.round(1000 * Math.sin(i * 2 * Math.PI * frequency / 48000)), 44 + i * 2);
     return wave;
 }
 

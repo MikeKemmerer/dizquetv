@@ -15,7 +15,7 @@ const movie = {
 }
 
 async function assertTextContrast(locator, property = 'color', minimum = 4.5) {
-    const ratio = await locator.evaluate((element, property) => {
+    const result = await locator.evaluate((element, property) => {
         const context = document.createElement('canvas').getContext('2d')
         function luminance(color) {
             context.fillStyle = color
@@ -27,11 +27,15 @@ async function assertTextContrast(locator, property = 'color', minimum = 4.5) {
             return values[0] * 0.2126 + values[1] * 0.7152 + values[2] * 0.0722
         }
         const foreground = luminance(getComputedStyle(element)[property])
-        const background = element.classList.contains('btn-primary')
-            ? luminance(getComputedStyle(element).backgroundColor) : 1
-        return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05)
+        let surface = element
+        if (document.documentElement.dataset.theme === 'dark') {
+            while (surface && getComputedStyle(surface).backgroundColor === 'rgba(0, 0, 0, 0)') surface = surface.parentElement
+        } else if (!element.classList.contains('btn-primary')) surface = null
+        const background = surface ? luminance(getComputedStyle(surface).backgroundColor) : 1
+        return { ratio: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05),
+            foreground: getComputedStyle(element)[property], background: surface ? getComputedStyle(surface).backgroundColor : 'white' }
     }, property)
-    assert(ratio >= minimum, `New status or control ${property} has insufficient contrast: ${ratio}`)
+    assert(result.ratio >= minimum, `New status or control ${property} has insufficient contrast: ${JSON.stringify(result)}`)
 }
 
 async function run() {
@@ -218,10 +222,6 @@ async function run() {
                 if (pathname === '/api/ffmpeg-settings') return send(200, { targetResolution: '1920x1080' })
                 if (pathname === '/api/fillers') return send(200, [])
                 if (pathname === '/api/filler-generator/jobs') return send(200, generatorJobs)
-                if (req.method === 'GET' && process.env.FILLER_CLIP_FIXTURE_PATH &&
-                    generatorJobs.some(job => pathname === `/api/filler-generator/clips/${job.id}`)) {
-                    return send(200, fs.readFileSync(process.env.FILLER_CLIP_FIXTURE_PATH), 'video/mp4')
-                }
                 if (generatorJobs.some(job => pathname === `/api/filler-generator/clips/${job.id}/usage`)) {
                     return send(200, { revision: fillerInUse ? 'used' : 'unused',
                         lists: fillerInUse ? [{ id: 'list-1', name: 'Evening filler' }] : [],
@@ -234,6 +234,10 @@ async function run() {
                     }
                     generatorJobs.splice(generatorJobs.findIndex(job => pathname.endsWith(job.id)), 1)
                     return send(204)
+                }
+                if (req.method === 'GET' && process.env.FILLER_CLIP_FIXTURE_PATH &&
+                    generatorJobs.some(job => pathname === `/api/filler-generator/clips/${job.id}`)) {
+                    return send(200, fs.readFileSync(process.env.FILLER_CLIP_FIXTURE_PATH), 'video/mp4')
                 }
                 if (pathname === '/api/filler-generator/inputs/audio' && req.method === 'POST') {
                     for await (const _ of req) { /* Synthetic fixture only. */ }
@@ -268,6 +272,16 @@ async function run() {
                     return send(202, generatorJobs.at(-1))
                 }
                 if (pathname === '/api/guide/now-next') {
+                    if (url.searchParams.has('channel')) {
+                        const sampledAt = Date.now()
+                        return send(200, { sampledAt, updatedAt: sampledAt - 1000, freshUntil: sampledAt + 3600000,
+                            timeZone: 'America/Los_Angeles',
+                            channels: url.searchParams.get('channel') === '7'
+                                ? { 7: { now: { title: 'Synthetic on air', episodeTitle: 'The Mystery Clock',
+                                    summary: 'A clock stops at midnight.', start: new Date(sampledAt - 900000).toISOString(),
+                                    stop: new Date(sampledAt + 2700000).toISOString() } } }
+                                : {} })
+                    }
                     return send(200, { updatedAt: Date.now(), channels: { 7: {
                         now: { title: 'Synthetic on air', episodeTitle: 'The Mystery Clock' }, next: { title: 'Synthetic up next' },
                     } } })
@@ -277,7 +291,7 @@ async function run() {
                     return send(200, { total: 1, next: null, results: [{ position: 1, title: 'Synthetic diagnostic movie',
                         media: 'metadata-only', durationDifference: 2000, englishFullSubtitles: false }] })
                 }
-                if (pathname === '/api/browser-tv/7' && process.env.BROWSER_TV_FIXTURE_PATH) {
+                if (['/api/browser-tv/7', '/api/browser-tv/37'].includes(pathname) && process.env.BROWSER_TV_FIXTURE_PATH) {
                     return send(200, fs.readFileSync(process.env.BROWSER_TV_FIXTURE_PATH),
                         'video/mp4; codecs="avc1.42C01F, mp4a.40.2"')
                 }
@@ -902,14 +916,30 @@ async function run() {
         await generatedSettings.getByRole('button', { name: 'Save channel source' }).click()
         await generatedSettings.getByRole('status').getByText('Generated channel saved.').waitFor()
         assert.equal(channels.get(7)._generatedChannel.locations[0].longitude, -75)
+        const background = generatedSettings.getByRole('group', { name: 'Background music (optional)' })
+        const plexServer = background.getByLabel('Plex server connection')
+        const order = generatedSettings.getByRole('group', { name: 'Playback order' })
+        assert.equal(await order.count(), 0)
+        await plexServer.selectOption('shared')
+        await background.getByLabel('Audio playlist').selectOption({ label: 'Shared songs' })
+        await order.getByRole('radio', { name: 'Playlist order' }).press('ArrowDown')
+        assert(await order.getByRole('radio', { name: 'Shuffle each loop' }).isChecked())
+        assert.equal(channels.get(7)._generatedChannel.playbackOrder, undefined)
+        for (const type of ['weather', 'guide']) {
+            await generatedSettings.getByLabel('Source', { exact: true }).selectOption(type)
+            await generatedSettings.getByRole('button', { name: 'Save channel source' }).press('Enter')
+            await generatedSettings.getByRole('status').getByText('Generated channel saved.').waitFor()
+            assert.equal(channels.get(7)._generatedChannel.type, type)
+            assert.equal(channels.get(7)._generatedChannel.playbackOrder, 'shuffle')
+        }
+        await order.getByRole('radio', { name: 'Playlist order' }).check()
+        await plexServer.selectOption('')
         await generatedSettings.getByLabel('Source', { exact: true }).selectOption('weatherstar')
         const weatherstarZip = generatedSettings.getByLabel('WeatherStar US ZIP code')
         await weatherstarZip.fill('02108')
         assert.equal(await generatedSettings.getByLabel('US city or ZIP code').count(), 0)
-        const background = generatedSettings.getByRole('group', { name: 'Background music (optional)' })
-        const plexServer = background.getByLabel('Plex server connection')
         assert.equal(await plexServer.inputValue(), '')
-        assert.equal(channels.get(7)._generatedChannel.type, 'weather')
+        assert.equal(channels.get(7)._generatedChannel.type, 'guide')
         await generatedSettings.getByRole('button', { name: 'Save channel source' }).press('Enter')
         await generatedSettings.getByRole('status').getByText('Generated channel saved.').waitFor()
         assert.deepEqual(channels.get(7)._generatedChannel, { type: 'weatherstar', zip: '02108' })
@@ -1125,6 +1155,43 @@ async function run() {
         const updateBox = await page.getByRole('button', { name: 'Update', exact: true }).boundingBox()
         assert(resetBox.x >= 0 && updateBox.x >= 0 &&
             resetBox.x + resetBox.width <= 320 && updateBox.x + updateBox.width <= 320)
+
+        await page.emulateMedia({ colorScheme: 'dark' })
+        await page.getByRole('button', { name: 'Appearance', exact: true }).click()
+        const theme = page.getByLabel('Theme', { exact: true })
+        assert.equal(await theme.inputValue(), 'light')
+        assert.equal(await page.locator('body').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)')
+        await theme.press('ArrowDown')
+        await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark')
+        await assertFits(page)
+        await assertTextContrast(theme)
+        await assertTextContrast(page.locator('#appearance-theme-help'))
+        await page.getByRole('button', { name: 'FFMPEG', exact: true }).click()
+        await assertTextContrast(page.locator('#ffmpegPath'))
+        await page.goto(`${origin}/#!/version`)
+        await page.locator('.version-table thead th').first().waitFor()
+        await assertTextContrast(page.locator('.version-table thead th').first())
+        await page.goto(`${origin}/#!/guide`)
+        await page.locator('.guide-scroll').waitFor()
+        assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'dark')
+        await page.goto(`${origin}/#!/settings#ffmpeg`)
+        await page.getByRole('button', { name: 'Appearance', exact: true }).click()
+        assert.equal(await theme.inputValue(), 'dark')
+        await theme.selectOption('system')
+        await page.emulateMedia({ colorScheme: 'light' })
+        await page.waitForFunction(() => document.documentElement.dataset.theme === 'light')
+        await page.emulateMedia({ colorScheme: 'dark' })
+        await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark')
+        const themeTab = await context.newPage()
+        try {
+            await themeTab.goto(`${origin}/#!/guide`)
+            await themeTab.locator('.guide-scroll').waitFor()
+            await theme.selectOption('light')
+            await themeTab.waitForFunction(() => document.documentElement.dataset.theme === 'light')
+        } finally {
+            await themeTab.close()
+        }
+        await page.emulateMedia({ colorScheme: 'light' })
 
         const touch = await context.browser().newContext({
             viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block'
@@ -1402,7 +1469,28 @@ async function run() {
             const stage = page.getByRole('region', { name: 'TV playback and shortcuts' })
             const live = page.locator('.browser-tv video')
             await page.waitForFunction(() => document.querySelector('.browser-tv video').currentTime > .1)
-            await stage.getByText('Synthetic on air', { exact: true }).waitFor()
+            const banner = stage.getByRole('region', { name: 'Program information' })
+            const info = stage.getByRole('button', { name: 'Info', exact: true })
+            await banner.getByRole('heading', { name: 'Synthetic on air' }).waitFor()
+            await banner.getByText('The Mystery Clock', { exact: true }).waitFor()
+            await banner.getByText('A clock stops at midnight.').waitFor()
+            assert.equal(await banner.getByRole('progressbar', { name: 'Schedule progress' }).getAttribute('value'), '25')
+            assert.match(await banner.innerText(), /P[DS]T/)
+            assert.equal(await banner.getByRole('button', { name: 'Close info' }).count(), 0)
+            await info.press('Enter')
+            assert.equal(await info.getAttribute('aria-expanded'), 'true')
+            assert(await banner.evaluate(el => el === document.activeElement))
+            await banner.getByRole('button', { name: 'Close info' }).press('Enter')
+            assert(await info.evaluate(el => el === document.activeElement))
+            await page.route('**/api/guide/now-next?channel=7', route => {
+                const sampledAt = Date.now()
+                return route.fulfill({ json: { sampledAt, updatedAt: sampledAt, freshUntil: sampledAt + 3600000,
+                    channels: { 7: { now: { title: 'Ending soon', start: new Date(sampledAt - 3000).toISOString(),
+                        stop: new Date(sampledAt + 1500).toISOString() } } } } })
+            }, { times: 1 })
+            await info.click()
+            await banner.getByRole('heading', { name: 'Ending soon' }).waitFor()
+            await banner.getByRole('heading', { name: 'Synthetic on air' }).waitFor({ timeout: 5000 })
             await stage.getByRole('button', { name: 'Guide', exact: true }).click()
             await stage.getByText('Now: Synthetic on air — The Mystery Clock', { exact: true }).waitFor()
             await stage.getByText('Next: Synthetic up next', { exact: true }).waitFor()
@@ -1411,18 +1499,61 @@ async function run() {
             await live.focus()
             await stage.getByRole('button', { name: 'Stop watching' }).click()
             assert.equal(await live.getAttribute('src'), null)
+            await page.evaluate(() => localStorage.setItem('dizquetv-browser-tv-keys', JSON.stringify({
+                next: 'n', previous: 'p', quieter: 'ArrowDown', louder: 'ArrowUp', guide: 'g', settings: 'i', fullscreen: 'f',
+            })))
             await page.getByRole('link', { name: 'Open dedicated Browser TV' }).click()
             await page.waitForURL('**/#!/browser-tv')
             await page.getByRole('navigation', { name: 'Main navigation' }).waitFor({ state: 'detached' })
             await page.getByLabel('Channel:', { exact: true }).selectOption('7')
-            await page.getByRole('button', { name: 'Watch fullscreen' }).press('Enter')
-            await page.waitForFunction(() => document.fullscreenElement?.classList.contains('browser-tv-dedicated'))
+            await page.locator('.browser-tv-header .btn-primary:not(:disabled)').filter({ hasText: 'Watch selected channel' }).press('Enter')
             await page.waitForFunction(() => document.querySelector('.browser-tv video').currentTime > .1)
+            assert.equal(await page.evaluate(() => document.fullscreenElement), null)
+            assert(await live.evaluate(video => video.playsInline && video.controls))
+            await banner.waitFor({ state: 'visible' })
+            await banner.waitFor({ state: 'hidden', timeout: 8000 })
+            await stage.press('i')
+            await stage.getByLabel('Info', { exact: true }).waitFor()
+            assert.equal(await stage.getByLabel('Next channel', { exact: true }).inputValue(), 'n')
+            assert.equal(await stage.getByLabel('Info', { exact: true }).inputValue(), 'a')
+            await stage.press('a')
+            await banner.getByRole('heading', { name: 'Synthetic on air' }).waitFor()
+            assert.equal(await stage.getByLabel('Info', { exact: true }).count(), 0)
             await stage.getByRole('button', { name: 'Guide', exact: true }).click()
+            assert.equal(await banner.count(), 0)
             await stage.getByRole('button', { name: /The Mystery Clock/ }).click()
             assert(await stage.getByRole('button', { name: 'Guide', exact: true }).evaluate(el => el === document.activeElement))
+            await stage.press('f')
+            await page.waitForFunction(() => document.fullscreenElement?.classList.contains('browser-tv-dedicated'))
             await page.getByRole('button', { name: 'Exit fullscreen' }).click()
             await page.waitForFunction(() => !document.fullscreenElement)
+            let hold
+            const pending = new Promise(resolve => { hold = resolve })
+            await page.route('**/api/guide/now-next?channel=7', hold, { times: 1 })
+            await info.click()
+            const oldRequest = await pending
+            await page.route('**/api/guide/now-next?channel=37', route => {
+                const sampledAt = Date.now()
+                return route.fulfill({ json: { sampledAt, updatedAt: sampledAt - 3600000, freshUntil: sampledAt - 1000,
+                    channels: { 37: { now: { title: 'Stale listing', start: new Date(sampledAt - 3000).toISOString(),
+                        stop: new Date(sampledAt + 300000).toISOString() } } } } })
+            })
+            await page.getByLabel('Channel:', { exact: true }).selectOption('37')
+            await page.getByRole('button', { name: 'Tune selected channel' }).click()
+            await banner.getByText('Program information unavailable').waitFor()
+            const sampledAt = Date.now()
+            await oldRequest.fulfill({ json: { sampledAt, updatedAt: sampledAt, freshUntil: sampledAt + 3600000,
+                channels: { 7: { now: { title: 'Wrong channel', start: new Date(sampledAt - 3000).toISOString(),
+                    stop: new Date(sampledAt + 300000).toISOString() } } } } })
+            await info.click()
+            assert.equal(await banner.getByRole('heading').count(), 0)
+            assert.equal(await banner.getByRole('progressbar').count(), 0)
+            await page.setViewportSize({ width: 320, height: 720 })
+            await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+            assert(await banner.evaluate(el => el.scrollWidth <= el.clientWidth + 1 &&
+                el.getBoundingClientRect().right <= innerWidth))
+            await banner.getByRole('button', { name: 'Close info' }).press('Enter')
+            await page.evaluate(() => { document.documentElement.style.fontSize = '' })
             await page.getByRole('link', { name: 'Back to Player' }).click()
             await page.waitForURL('**/#!/player')
         }

@@ -1094,7 +1094,17 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
     });
 
     router.get('/api/guide/now-next', (req, res) => {
-        res.set('Cache-Control', 'no-store').json(guideService.getNowNext());
+        res.set('Cache-Control', 'no-store');
+        const { channel } = req.query;
+        if (channel === undefined) return res.json(guideService.getNowNext());
+        if (typeof channel !== 'string' || !/^[1-9]\d{0,8}$/.test(channel)) {
+            return res.status(400).json({ error: 'Choose a channel number from 1 to 999999999.' });
+        }
+        const info = guideService.getNowNext(Date.now(), channel);
+        const refreshHours = Number(db['xmltv-settings'].find()[0]?.refresh);
+        const freshnessHours = Number.isFinite(refreshHours) && refreshHours > 0 ? refreshHours : 1;
+        const freshUntil = info.updatedAt === null ? null : info.updatedAt + freshnessHours * 3600000 + 300000;
+        return res.json({ ...info, freshUntil });
     });
 
     router.get('/api/guide/debug', async (req, res) => {
