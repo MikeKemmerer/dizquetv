@@ -3,7 +3,7 @@ const vue = require('vue')
 const routes = require('../web/vue/routes')
 
 function node(type, text = '') {
-    return { type, text, children: [], parent: null, props: {} }
+    return { type, text, children: [], parent: null, props: {}, style: {} }
 }
 
 const renderer = vue.createRenderer({

@@ -48,7 +48,7 @@ async function check(readyState, failure = false) {
 
 async function run() {
     const scripts = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map(match => match[1])
-    assert.deepStrictEqual(scripts, ['version.js', 'bundle.js'])
+    assert.deepStrictEqual(scripts, ['appearance.js', 'version.js', 'bundle.js'])
     const styles = [...html.matchAll(/<link[^>]+(?:href="([^"]+\.css)")/g)].map(match => match[1])
     assert.deepStrictEqual(styles, [
         'bootstrap-4.4.1-dist/css/bootstrap.min.css',
