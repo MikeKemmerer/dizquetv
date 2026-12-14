@@ -1,5 +1,6 @@
 const { plexMusic } = require('./filler-generator-api');
 const { plexHomeMusic } = require('./plex-home-music');
+const { generatedMusicCache } = require('./generated-music-cache');
 
 const numeric = value => typeof value === 'string' && /^\d{1,20}$/.test(value);
 const partPath = value => typeof value === 'string' && /^\/library\/parts\/[a-z0-9_./~-]{1,1024}$/i.test(value) &&
@@ -7,7 +8,9 @@ const partPath = value => typeof value === 'string' && /^\/library\/parts\/[a-z0
 const artPath = value => typeof value === 'string' && /^\/library\/metadata\/\d{1,20}\/thumb(?:\/\d{1,20})?$/.test(value);
 const label = value => typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 100) : '';
 
-function generatedMusic(db, { cloud, enabled, now, serverClient = (id, token) => plexMusic(db, id, 30000, token) } = {}) {
+function generatedMusic(db, { cloud, enabled, now, cacheDir,
+    serverClient = (id, token) => plexMusic(db, id, 30000, token) } = {}) {
+    const cache = cacheDir && generatedMusicCache(cacheDir);
     function connection(id, access) {
         if (typeof id !== 'string' || !/^[a-z0-9-]{1,80}$/i.test(id)) throw new RangeError('Choose a Plex server connection.');
         const grant = db.getSourceConnection(id);
@@ -25,13 +28,14 @@ function generatedMusic(db, { cloud, enabled, now, serverClient = (id, token) =>
         if (!home.enabled(latest) || latest.uri !== initial.uri || latest.accessToken !== initial.accessToken) throw home.unavailable();
         const user = profiles.get(profile);
         if (!user?.token || expectedMachine && expectedMachine !== machine) throw home.unavailable();
-        return { plex: serverClient(id, user.token), machine };
+        return { plex: serverClient(id, user.token), machine, token: user.token };
     }
 
-    async function client(bound) {
-        connection(bound.id, bound.access);
-        return bound.profile === undefined ? serverClient(bound.id) :
-            (await scoped(bound.id, bound.profile, bound.access, bound.machine)).plex;
+    async function authorized(bound) {
+        const grant = connection(bound.id, bound.access);
+        const access = bound.profile === undefined ? { plex: serverClient(bound.id) } :
+            await scoped(bound.id, bound.profile, grant._sourceAccessId, bound.machine);
+        return { ...access, grant: grant._sourceAccessId };
     }
 
     return {
@@ -70,7 +74,7 @@ function generatedMusic(db, { cloud, enabled, now, serverClient = (id, token) =>
             if (bound.profile !== undefined) return scoped(bound.id, bound.profile, bound.access, bound.machine);
         },
         async tracks(bound, signal) {
-            const plex = await client(bound);
+            const { plex } = await authorized(bound);
             const response = await plex.get(`/playlists/${bound.playlist}/items?X-Plex-Container-Size=200`, signal ? { signal } : {});
             await this.check(bound);
             const list = response?.MediaContainer?.Metadata;
@@ -81,16 +85,22 @@ function generatedMusic(db, { cloud, enabled, now, serverClient = (id, token) =>
                     item.duration < 1000 || item.duration > 3600000 || !Number.isSafeInteger(part.size) ||
                     part.size <= 0 || part.size > 64 * 1024 * 1024) return [];
                 const art = [item.parentThumb, item.thumb, item.grandparentThumb].find(artPath);
-                return [{ path: part.key, bytes: part.size, duration: item.duration, title: label(item.title),
+                return [{ path: part.key, bytes: part.size, duration: item.duration,
+                    updatedAt: Number.isSafeInteger(item.updatedAt) ? item.updatedAt : null, title: label(item.title),
                     artist: label(item.grandparentTitle), art }];
             });
         },
         async open(bound, track, signal) {
-            return (await client(bound)).get(track.path, { responseType: 'stream', decompress: false, signal });
+            const { plex, grant, machine, token } = await authorized(bound);
+            const load = () => plex.get(track.path, { responseType: 'stream', decompress: false, signal });
+            if (!cache) return load();
+            return cache.open([bound.id, grant, bound.profile, machine, token, track.path, track.bytes,
+                track.duration, track.updatedAt], track.bytes, load, signal);
         },
         async artwork(bound, track, signal) {
             if (!artPath(track.art)) return null;
-            return (await client(bound)).get(track.art, { responseType: 'arraybuffer', maxContentLength: 2 * 1024 * 1024, signal });
+            const { plex } = await authorized(bound);
+            return plex.get(track.art, { responseType: 'arraybuffer', maxContentLength: 2 * 1024 * 1024, signal });
         },
     };
 }

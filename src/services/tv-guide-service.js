@@ -532,20 +532,32 @@ class TVGuideService extends events.EventEmitter
         }
     }
 
-    getNowNext(now = Date.now()) {
+    getNowNext(now = Date.now(), channelNumber) {
         const result = { sampledAt: now, updatedAt: this.lastUpdate || null, channels: {} };
-        for (const [number, channel] of Object.entries(this.cached || {})) {
+        const detailed = channelNumber !== undefined;
+        const cache = this.cached || {};
+        const entries = detailed && Object.hasOwn(cache, channelNumber)
+            ? [[channelNumber, cache[channelNumber]]] : detailed ? [] : Object.entries(cache);
+        if (detailed && process.env.DIZQUETV_GUIDE_TIME_ZONE) {
+            try {
+                result.timeZone = new Intl.DateTimeFormat(undefined, { timeZone: process.env.DIZQUETV_GUIDE_TIME_ZONE })
+                    .resolvedOptions().timeZone;
+            } catch { /* Leave the time zone unset if the configured value is invalid. */ }
+        }
+        for (const [number, channel] of entries) {
             const programs = channel.programs;
             const lo = firstProgramAfter(programs, now);
             const current = programs[lo];
-            const shape = program => {
+            const shape = (program, includeSummary) => {
                 if (!program) return null;
                 const episodeTitle = typeof program.sub?.title === 'string' ? program.sub.title.trim() : '';
+                const summary = includeSummary && typeof program.summary === 'string' ? program.summary.trim() : '';
                 return { title: program.title, start: program.start, stop: program.stop,
-                    ...(episodeTitle ? { episodeTitle } : {}) };
+                    ...(episodeTitle ? { episodeTitle } : {}),
+                    ...(summary ? { summary: summary.length > 360 ? `${summary.slice(0, 359).trimEnd()}…` : summary } : {}) };
             };
             const airing = current && Date.parse(current.start) <= now;
-            result.channels[number] = { now: airing ? shape(current) : null, next: shape(programs[lo + Number(!!airing)]) };
+            result.channels[number] = { now: airing ? shape(current, detailed) : null, next: shape(programs[lo + Number(!!airing)]) };
         }
         return result;
     }

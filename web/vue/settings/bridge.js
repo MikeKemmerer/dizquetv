@@ -1,5 +1,6 @@
 const { createApp, h, ref, onMounted, onBeforeUnmount } = require('vue');
 const defaultResolutionOptions = require('../../services/resolution-options')();
+const AppearanceSettings = require('./appearance');
 const components = {
     PlexSettings: require('./plex-settings'),
     FfmpegSettings: require('./ffmpeg-settings'),
@@ -38,7 +39,8 @@ function createSettingsPage(options = {}) {
         ['xmltv', 'XMLTV', components.XmltvSettings],
         ['ffmpeg', 'FFMPEG', components.FfmpegSettings],
         ['plex', 'Plex', components.PlexSettings],
-        ['hdhr', 'HDHR', components.HdhrSettings]
+        ['hdhr', 'HDHR', components.HdhrSettings],
+        ['appearance', 'Appearance', AppearanceSettings]
     ];
     return {
         setup() {

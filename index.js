@@ -167,7 +167,7 @@ const generatedChannels = new GeneratedChannels({
     font: path.join(__dirname, 'resources', 'font.ttf'),
     guide: window => guideService.getBroadcastGuide(window),
     forecast: weatherForecast(),
-    music: generatedMusic(plexServerDB),
+    music: generatedMusic(plexServerDB, { cacheDir: path.join(process.env.DATABASE, 'cache', 'generated-music') }),
 });
 sourceServices.generatedChannels = generatedChannels;
 sourceServices.weatherLocations = weatherLocations();

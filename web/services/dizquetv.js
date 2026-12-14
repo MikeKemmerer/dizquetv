@@ -24,7 +24,9 @@ function createClient(request, defer) {
         getVersion: () => {
             return $http.get('/api/version').then((d) => { return d.data })
         },
-        getNowNext: () => $http.get('/api/guide/now-next').then(response => response.data),
+        getNowNext: (channel, signal) => (channel === undefined ? $http.get('/api/guide/now-next') :
+            $http.get(`/api/guide/now-next?channel=${encodeURIComponent(channel)}`, { signal }))
+            .then(response => response.data),
         checkChannelMedia: (number, offset = 0) => $http({
             method: 'POST', url: `/api/channel-editor/${encodeURIComponent(number)}/media-check`,
             data: toJson({ offset }), headers: { 'Content-Type': 'application/json' },

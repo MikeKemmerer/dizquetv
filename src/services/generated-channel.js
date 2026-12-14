@@ -2,7 +2,9 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { Transform, pipeline } = require('node:stream');
+const { PassThrough, Transform, pipeline } = require('node:stream');
+const { finished } = require('node:stream/promises');
+const { setTimeout: delay } = require('node:timers/promises');
 const { Random } = require('random-js');
 const { GUIDE_REFRESH, guideDisplay, guideWindow, guideBoard, renderGuide } = require('./generated-guide');
 const random = new Random();
@@ -29,26 +31,25 @@ function weatherstarSource(number, zip, env = process.env) {
 async function configureGenerated(value, music, weatherstarAvailable = () => false) {
     if (value === null) return null;
     if (!value || !['guide', 'weather', 'weatherstar', 'music'].includes(value.type)) throw new RangeError('Choose a supported generated channel type.');
+    const playbackOrder = value.playbackOrder === undefined ? 'linear' : value.playbackOrder;
+    if (!['linear', 'shuffle'].includes(playbackOrder)) throw new RangeError('Choose playlist order or shuffle.');
+    const backgroundOrder = value.music && playbackOrder === 'shuffle' ? { playbackOrder } : {};
     if (value.type === 'weatherstar') {
         if (typeof value.zip !== 'string' || !/^\d{5}$/.test(value.zip)) throw new RangeError('Enter a five-digit US ZIP code.');
         if (!weatherstarAvailable(value.zip)) throw new RangeError('Set a WeatherStar capture origin on the dizqueTV server before saving.');
         const sound = value.music ? { music: await music.bind(value.music.id, value.music.playlist, value.music.profile) } : {};
-        return { type: 'weatherstar', zip: value.zip, ...sound };
-    }
-    const playbackOrder = value.playbackOrder === undefined ? 'linear' : value.playbackOrder;
-    if (value.type === 'music' && !['linear', 'shuffle'].includes(playbackOrder)) {
-        throw new RangeError('Choose playlist order or shuffle.');
+        return { type: 'weatherstar', zip: value.zip, ...sound, ...backgroundOrder };
     }
     const sound = value.music ? { music: await music.bind(value.music.id, value.music.playlist, value.music.profile) } : {};
     if (value.type === 'music') {
         if (!sound.music || !['artwork', 'waveform', 'black'].includes(value.visual)) throw new RangeError('Select a playlist and music display.');
         return { type: 'music', visual: value.visual, playbackOrder, ...sound };
     }
-    if (value.type === 'guide') return { type: 'guide', ...sound };
+    if (value.type === 'guide') return { type: 'guide', ...sound, ...backgroundOrder };
     if (!Array.isArray(value.locations) || !value.locations.length || value.locations.length > 8) {
         throw new RangeError('Add between one and eight US forecast locations.');
     }
-    return { type: 'weather', ...sound, locations: value.locations.map(location => {
+    return { type: 'weather', ...sound, ...backgroundOrder, locations: value.locations.map(location => {
         const name = text(location?.name, 64), { latitude, longitude } = location || {};
         if (!name || !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
             Math.abs(latitude) > 90 || Math.abs(longitude) > 180) throw new RangeError('Enter a location name and valid coordinates.');
@@ -81,7 +82,9 @@ class GeneratedChannels {
             this.stop(job);
             return res.status(503).send('Channel settings changed. Tune in again.');
         }
-        if (this.closed || (!job && this.active.size >= 2)) return res.status(503).send('Generated channel capacity reached.');
+        const relay = definition.type === 'weatherstar';
+        const active = [...this.active.values()].filter(item => Boolean(item.bridge) === relay).length;
+        if (this.closed || (!job && active >= (relay ? 1 : 2))) return res.status(503).send('Generated channel capacity reached.');
         if (!job) {
             const bridge = definition.type === 'weatherstar' ? this.weatherstar(channel.number, definition.zip) : null;
             if (definition.type === 'weatherstar' && !bridge) return res.status(503).send('WeatherStar bridge is not configured.');
@@ -126,70 +129,97 @@ class GeneratedChannels {
         while (!job.stopped) {
             let tracks;
             try { tracks = await this.music.tracks(bound, job.abort.signal); } catch { tracks = []; }
-            if (!tracks.length) {
-                job.track = null;
-                await this.decode(job);
-                continue;
-            }
-            const cycle = job.definition.type === 'music' && job.definition.playbackOrder === 'shuffle'
+            const cycle = job.definition.playbackOrder === 'shuffle'
                 ? this.shuffle(tracks.slice()) : tracks;
+            let played = false;
             for (const track of cycle) {
                 if (job.stopped) return;
                 job.track = track;
-                if (!await this.decode(job, track) && !job.stopped) {
-                    job.track = null;
-                    await this.decode(job);
-                    break;
-                }
+                if (await this.decode(job, track)) played = true;
+            }
+            if (!played && !job.stopped) {
+                job.track = null;
+                await this.decode(job);
             }
         }
     }
 
+    startAudio(job) {
+        const sink = job.encoder.stdin;
+        const silence = Buffer.alloc(3840); // 20 ms of 48 kHz stereo s16le.
+        let next = performance.now();
+        const pump = () => {
+            if (job.stopped || sink.destroyed) return;
+            if (!sink.writableNeedDrain) {
+                const pcm = job.pcm?.read(silence.length);
+                if (!pcm) sink.write(silence);
+                else if (pcm.length === silence.length) sink.write(pcm);
+                else {
+                    const frame = Buffer.alloc(silence.length);
+                    pcm.copy(frame);
+                    sink.write(frame);
+                }
+            }
+            const now = performance.now();
+            next = Math.max(next + 20, now - 40);
+            job.audioTimer = setTimeout(pump, Math.max(1, next - now));
+        };
+        pump();
+        return this.audio(job);
+    }
+
     async decode(job, track) {
         if (job.stopped) return false;
-        const signal = AbortSignal.any([job.abort.signal, AbortSignal.timeout((track?.duration ?? 3000) + 20000)]);
+        if (!track) {
+            await delay(3000, undefined, { signal: job.abort.signal }).catch(() => {});
+            return false;
+        }
+        const signal = AbortSignal.any([job.abort.signal, AbortSignal.timeout(track.duration + 20000)]);
         let input;
         try {
             if (track) input = await this.music.open(job.definition.music, track, signal);
         } catch { return false; }
-        if (signal.aborted || job.stopped) { input?.destroy(); return false; }
-        const decoder = this.launch(this.binary(), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-re',
-            ...(input ? ['-protocol_whitelist', 'pipe', '-i', 'pipe:0', '-t', String((track.duration + 1000) / 1000)] :
-                ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', '3']),
+        if (!input || signal.aborted || job.stopped) { input?.destroy(); return false; }
+        const decoder = this.launch(this.binary(), ['-hide_banner', '-loglevel', 'error', '-nostdin',
+            '-protocol_whitelist', 'pipe', '-i', 'pipe:0', '-t', String((track.duration + 1000) / 1000),
             '-vn', '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', '-f', 's16le', 'pipe:1'],
-        { windowsHide: true, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'ignore'] });
+        { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+        const pcm = new PassThrough();
+        const drained = finished(pcm, { cleanup: true }).then(() => true, () => false);
         const cancel = () => {
-            input?.destroy();
-            decoder.stdout.unpipe(job.encoder.stdin);
+            input.destroy();
+            pcm.destroy();
             decoder.stdout.destroy();
-            decoder.kill();
+            decoder.kill('SIGKILL');
         };
         signal.addEventListener('abort', cancel, { once: true });
         let checking = false;
-        const check = input ? setInterval(async () => {
+        const check = setInterval(async () => {
             if (checking) return;
             checking = true;
             try { await this.music.check(job.definition.music); } catch { cancel(); }
             finally { checking = false; }
-        }, 2000) : null;
-        if (input) {
-            let bytes = 0;
-            pipeline(input, new Transform({
-                transform(chunk, _encoding, done) {
-                    bytes += chunk.length;
-                    done(bytes > Math.min(track.bytes + 65536, 64 * 1024 * 1024) ? new Error('Audio exceeds its size limit') : null, chunk);
-                },
-            }), decoder.stdin, error => { if (error) decoder.kill(); });
-        }
-        decoder.stdout.pipe(job.encoder.stdin, { end: false });
+        }, 2000);
+        let bytes = 0;
+        pipeline(input, new Transform({
+            transform(chunk, _encoding, done) {
+                bytes += chunk.length;
+                done(bytes > Math.min(track.bytes + 65536, 64 * 1024 * 1024) ? new Error('Audio exceeds its size limit') : null, chunk);
+            },
+        }), decoder.stdin, error => { if (error) cancel(); });
+        decoder.stdout.on('error', cancel);
+        decoder.stdout.pipe(pcm);
+        job.pcm = pcm;
         try {
-            return await new Promise(resolve => {
+            const success = await new Promise(resolve => {
                 decoder.once('error', () => resolve(false));
                 decoder.once('close', code => resolve(code === 0));
             });
+            return success && await drained;
         } finally {
-            decoder.stdout.unpipe(job.encoder.stdin);
-            input?.destroy();
+            if (job.pcm === pcm) job.pcm = null;
+            pcm.destroy();
+            input.destroy();
             signal.removeEventListener('abort', cancel);
             clearInterval(check);
         }
@@ -268,7 +298,7 @@ class GeneratedChannels {
             '-mpegts_flags', '+resend_headers', '-muxdelay', '0', '-f', 'mpegts', 'pipe:1',
         ], { cwd: job.dir, windowsHide: true, stdio: [music ? 'pipe' : 'ignore', 'pipe', 'ignore'] });
         encoder.stdin?.on('error', () => this.stop(job));
-        const audio = music ? this.audio(job).catch(() => this.stop(job)) : null;
+        const audio = music ? this.startAudio(job).catch(() => this.stop(job)) : null;
         const interval = guide ? GUIDE_REFRESH : job.definition.type === 'music' ? 1000 : 15000;
         let timer, pendingRefresh;
         const schedule = () => { timer = setTimeout(() => { pendingRefresh = refresh(); }, interval); };
@@ -316,7 +346,7 @@ class GeneratedChannels {
             this.stop(job);
         };
         encoder.stdin?.on('error', fail);
-        const audio = music ? this.audio(job).catch(fail) : null;
+        const audio = music ? this.startAudio(job).catch(fail) : null;
         let deadline = setTimeout(fail, 65000);
         let started = false;
         encoder.stdout.on('data', chunk => {
@@ -351,6 +381,7 @@ class GeneratedChannels {
     stop(job) {
         if (job.stopped) return;
         job.stopped = true;
+        clearTimeout(job.audioTimer);
         job.abort.abort();
         job.encoder?.stdin?.destroy();
         job.encoder?.kill();

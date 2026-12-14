@@ -153,7 +153,9 @@ module.exports = {
                 return
             }
             const definition = draft.type ? { type: draft.type,
-                ...(draft.type === 'music' ? { visual: draft.visual, playbackOrder: draft.playbackOrder } : {}),
+                ...(draft.type === 'music' ? { visual: draft.visual } : {}),
+                ...(draft.type === 'music' || (draft.playlist && draft.playbackOrder === 'shuffle')
+                    ? { playbackOrder: draft.playbackOrder } : {}),
                 ...(draft.type === 'weather' ? { locations: draft.locations.map(({ name, latitude, longitude }) =>
                     ({ name, latitude: Number(latitude), longitude: Number(longitude) })) } : {}),
                 ...(draft.type === 'weatherstar' ? { zip: draft.weatherstarZip } : {}),
@@ -268,7 +270,7 @@ module.exports = {
                             ]) : null,
                         h('p', { 'aria-live': 'polite' }, draft.provider),
                     ]) : null,
-                    draft.type === 'music' ? [
+                    draft.type && (draft.type === 'music' || draft.playlist) ?
                         h('fieldset', { class: 'mb-3' }, [
                             h('legend', { class: 'h6' }, 'Playback order'),
                             ...[['linear', 'Playlist order'], ['shuffle', 'Shuffle each loop']].map(([value, label]) => {
@@ -280,10 +282,10 @@ module.exports = {
                                     h('label', { for: id, class: 'mb-0 py-2' }, label),
                                 ])
                             }),
-                        ]),
+                        ]) : null,
+                    draft.type === 'music' ?
                         field('select', 'display', 'Music display', draft.visual, value => { draft.visual = value },
-                            {}, [option('artwork', 'Album artwork'), option('waveform', 'Waveform'), option('black', 'Black screen')]),
-                    ] : null,
+                            {}, [option('artwork', 'Album artwork'), option('waveform', 'Waveform'), option('black', 'Black screen')]) : null,
                     h('button', { type: 'submit', class: 'btn btn-primary' }, draft.saving ? 'Saving channel source'
                         : props.create ? 'Add generated channel' : 'Save channel source'),
                 ]),
