@@ -108,6 +108,15 @@ async function providerTests() {
     await library.scan({ ...source, kind: 'library' }, connection);
     assert.equal(libraryParams.type, 4, 'Show libraries must enumerate episodes, not just series containers');
 
+    const movie = (id, duration) => ({ ratingKey: String(id), title: `Synthetic movie ${id}`, type: 'movie', duration });
+    rows = [movie(1, 60000), movie(2), movie(3, 0), movie(4, 60000)];
+    const movieLibrary = { ...source, kind: 'library', mediaType: 'movie' };
+    assert.deepEqual((await provider.scan(movieLibrary, connection)).items.map(item => item.ratingKey), ['1', '4']);
+    rows[1] = movie(2, 60000);
+    assert.deepEqual((await provider.scan(movieLibrary, connection)).items.map(item => item.ratingKey), ['1', '2', '4']);
+    rows[1] = movie(2, -1);
+    await assert.rejects(provider.scan(movieLibrary, connection), { code: 'SOURCE_INVALID_RESPONSE' });
+
     let server;
     try {
         server = http.createServer((req, res) => {
@@ -138,7 +147,7 @@ async function persistenceTests(folder) {
     let channels = new ChannelService(db);
     let server = clone(connection), mode = 'ready', checks = 0;
     let beforeResult = async () => {};
-    let rows = [episode(1), episode(2), episode(3)];
+    let rows = [episode(1), episode(2), episode(3), episode(4, { duration: undefined })];
     const provider = new PlexSourceDiscovery({ request: async config => {
         if (new URL(config.url).pathname === '/') { checks++; return identity(); }
         await beforeResult();
@@ -183,7 +192,7 @@ async function persistenceTests(folder) {
     assert.deepEqual((await getSource(first)).queue.map(item => item.ratingKey), ['2', '3']);
     assert.equal((await getSource(first)).imported.length, 3);
     assert.equal((await sources.check(7, first)).added, 0);
-    rows.push(episode(4));
+    rows[3] = episode(4);
     assert.equal((await sources.check(7, first)).added, 1);
     const baseline = await getSource(first);
     const serialized = JSON.stringify(saved.channel._followedSources);
