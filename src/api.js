@@ -1103,7 +1103,8 @@ function api(db, channelService, fillerDB, customShowDB, xmltvInterval,  guideSe
         const info = guideService.getNowNext(Date.now(), channel);
         const refreshHours = Number(db['xmltv-settings'].find()[0]?.refresh);
         const freshnessHours = Number.isFinite(refreshHours) && refreshHours > 0 ? refreshHours : 1;
-        const freshUntil = info.updatedAt === null ? null : info.updatedAt + freshnessHours * 3600000 + 300000;
+        const freshUntil = info.updatedAt === null ? null : refreshHours === 0
+            ? guideService.cachedUntil ?? null : info.updatedAt + freshnessHours * 3600000 + 300000;
         return res.json({ ...info, freshUntil });
     });
 
