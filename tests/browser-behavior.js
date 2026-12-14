@@ -1331,6 +1331,8 @@ async function run() {
         assert.equal(clipDeletes, 0)
         assert(await deleteClip.evaluate(button => button === document.activeElement))
         await deleteClip.click()
+        await deleteDialog.waitFor()
+        assert.equal(await deleteDialog.getByRole('list').count(), 0)
         fillerInUse = true
         await deleteDialog.getByRole('button', { name: 'Delete clip', exact: true }).click()
         await composer.getByText('Clip usage changed.', { exact: false }).waitFor()
