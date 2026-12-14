@@ -1,4 +1,6 @@
+const { WIDTH, HEIGHT, SIDE, LINE_HEIGHT, layoutFillerText } = require('../../../src/services/filler-text');
 const base = '/api/filler-generator';
+const textTooTall = 'Use fewer lines or split the message into two text cues.';
 const inputUrl = id => `${base}/inputs/${encodeURIComponent(id)}`;
 const audioSizeMiB = 64;
 const seconds = ms => (ms / 1000).toFixed(2);
@@ -17,6 +19,7 @@ const errors = {
     FILLER_INVALID_AUDIO_DURATION: 'Choose audio between 0.25 seconds and 15 minutes long.',
     FILLER_INVALID_RECIPE: 'Check the clip duration, text, and soundtrack settings.',
     FILLER_INVALID_TEXT: 'Enter 1 to 80 characters for the name and each text cue.',
+    FILLER_TEXT_TOO_TALL: textTooTall,
     FILLER_INVALID_TRIM: 'Each selection must be at least 0.25 seconds and within the track.',
     FILLER_INTERRUPTED: 'Rendering was interrupted by a restart. Add the inputs again and queue a new render.',
     FILLER_PLEX_CONNECTION: 'The selected Plex connection is no longer available.',
@@ -28,11 +31,13 @@ const errors = {
     FILLER_ENCODER_UNAVAILABLE: 'The configured FFmpeg could not be started.',
     FILLER_ENCODING_FAILED: 'FFmpeg could not render or decode the clip. Check encoder support.',
     FILLER_LIST_NOT_FOUND: 'That filler list is no longer available.',
+    FILLER_USAGE_CHANGED: 'Clip usage changed. Choose Delete clip again to review the current assignments.',
+    FILLER_STORAGE_UNAVAILABLE: 'The server could not finish that change. Review the current state and try again.',
 };
 const message = code => errors[code] || 'The filler generator could not complete this action. Try again.';
 
-async function request(path, { method = 'GET', json, upload, signal } = {}) {
-    const options = { method, signal };
+async function request(path, { method = 'GET', json, upload, signal, headers } = {}) {
+    const options = { method, signal, headers };
     if (upload) {
         options.headers = { 'Content-Type': upload.type || 'application/octet-stream',
             'X-Filler-Name': encodeURIComponent(upload.name.slice(0, 100)) };
@@ -66,7 +71,7 @@ module.exports = {
         title: '', duration: 8, look: 'gradient', position: 'center', motion: 'fade', texts: [''],
         tracks: [], image: null, imageUrl: '', policy: '', previewTime: 0,
         connections: [], connection: '', plexTitle: '', plexTracks: [], plexOpen: false, searched: false,
-        jobs: [], playing: '', playingClip: null, listsForClip: {}, queueKey: null, queueSnapshot: '',
+        jobs: [], playing: '', playingClip: null, deleteReview: null, listsForClip: {}, queueKey: null, queueSnapshot: '',
         error: '', notice: '', announcement: '', busy: '', drag: null, moveId: null, moveTo: 0,
     }),
     computed: {
@@ -86,6 +91,21 @@ module.exports = {
         frameText() {
             const cue = Math.floor(this.previewTime * this.texts.length / Math.max(1, this.duration * 1000));
             return this.texts[Math.min(this.texts.length - 1, cue)];
+        },
+        frameLayout() {
+            return layoutFillerText(this.frameText || 'Clip preview', this.position);
+        },
+        frameLayoutError() {
+            return textTooTall;
+        },
+        frameTextStyle() {
+            if (!this.frameLayout) return null;
+            return {
+                '--filler-font': this.frameLayout.size / WIDTH * 100,
+                '--filler-inset': `${SIDE / WIDTH * 100}%`,
+                insetBlockStart: `${this.frameLayout.top / HEIGHT * 100}%`,
+                lineHeight: LINE_HEIGHT,
+            };
         },
     },
     mounted() {
@@ -319,6 +339,9 @@ module.exports = {
         async queue() {
             await this.action('queue', async () => {
                 const recipe = this.makeRecipe();
+                if (recipe.texts.some(text => !layoutFillerText(text, recipe.position))) {
+                    throw new Error(textTooTall);
+                }
                 const snapshot = JSON.stringify(recipe);
                 if (snapshot !== this.queueSnapshot || !this.queueKey) this.queueKey = jobId();
                 this.queueSnapshot = snapshot;
@@ -339,6 +362,35 @@ module.exports = {
                 await request(`/clips/${job.id}/lists/${encodeURIComponent(this.listsForClip[job.id])}`, { method: 'PUT' });
                 this.notice = 'Clip added to the filler list.';
                 this.$emit('attached');
+            });
+        },
+        async reviewDelete(job) {
+            await this.action('review-delete', async () => {
+                const usage = await (await request(`/clips/${job.id}/usage`)).json();
+                if (this.closed) return;
+                this.deleteReview = { job, usage };
+                await this.$nextTick();
+                this.$refs.deleteDialog?.showModal();
+            });
+        },
+        async finishDelete(event) {
+            const dialog = event.target;
+            const confirmed = dialog.returnValue === 'delete';
+            dialog.returnValue = '';
+            const review = this.deleteReview;
+            this.deleteReview = null;
+            if (!confirmed || !review) return;
+            await this.action('delete', async () => {
+                const { job, usage } = review;
+                await request(`/clips/${job.id}`, {
+                    method: 'DELETE', headers: { 'X-Filler-Usage-Revision': usage.revision },
+                });
+                this.$refs.fillerJobsHeading?.focus();
+                this.jobs = this.jobs.filter(item => item.id !== job.id);
+                delete this.listsForClip[job.id];
+                this.notice = 'Generated clip deleted.';
+                this.$emit('attached');
+                await this.refreshJobs();
             });
         },
         clipUrl(id) { return `${base}/clips/${id}`; },
@@ -364,7 +416,10 @@ module.exports = {
       <div class="filler-frame-column">
         <div class="filler-frame" :data-look="look" :data-position="position">
           <img v-if="look === 'image' && imageUrl" :src="imageUrl" alt="">
-          <span>{{ frameText || 'Clip preview' }}</span>
+          <div v-if="frameLayout" class="filler-frame-text" :style="frameTextStyle">
+            <div v-for="(line, index) in frameLayout.lines" :key="index">{{ line || '\\u00a0' }}</div>
+          </div>
+          <span v-else>{{ frameLayoutError }}</span>
         </div>
         <label for="filler-frame-time">Preview time: {{ seconds(previewTime) }} s</label>
         <input id="filler-frame-time" type="range" min="0" :max="duration * 1000" step="50"
@@ -382,7 +437,7 @@ module.exports = {
           <label>Upload background <input type="file" accept="image/png,image/jpeg,image/webp" :disabled="!!busy" @change="upload($event, 'image')"></label>
         </div>
         <div class="filler-inline">
-          <label>Placement <select class="form-control" v-model="position"><option value="center">Center</option><option value="lower">Lower</option></select></label>
+          <label>Placement <select class="form-control" v-model="position"><option value="center">Center (center aligned)</option><option value="lower">Lower (left aligned)</option></select></label>
           <label>Text transition <select class="form-control" v-model="motion"><option value="fade">Dissolve</option><option value="cut">Cut</option></select></label>
         </div>
         <div class="filler-cue" v-for="(_, index) in texts" :key="index">
@@ -475,7 +530,7 @@ module.exports = {
   </form>
 
   <section class="filler-job-list" aria-labelledby="filler-job-heading">
-    <h6 id="filler-job-heading">Render queue and library</h6>
+    <h6 id="filler-job-heading" ref="fillerJobsHeading" tabindex="-1">Render queue and library</h6>
     <p v-if="!jobs.length">Completed renders appear here. Add clips to a filler list when you are ready.</p>
     <ul class="filler-results">
       <li v-for="job in jobs" :key="job.id" class="filler-job">
@@ -490,9 +545,36 @@ module.exports = {
         </div>
         <button v-else-if="job.state === 'queued' || job.state === 'rendering'" class="btn btn-sm btn-secondary"
           type="button" :disabled="!!busy" @click="cancel(job)">Cancel render</button>
+        <button v-if="job.state === 'ready' || job.state === 'deleting'" class="btn btn-sm btn-outline-danger filler-delete-action"
+          type="button" :aria-disabled="!!busy" @click="reviewDelete(job)">Delete clip</button>
       </li>
     </ul>
   </section>
+  <dialog ref="deleteDialog" class="filler-delete-dialog" aria-labelledby="filler-delete-title"
+    aria-describedby="filler-delete-description" @close="finishDelete">
+    <form v-if="deleteReview" method="dialog">
+      <h1 class="h5" id="filler-delete-title">Delete generated clip?</h1>
+      <p id="filler-delete-description"><bdi>{{ deleteReview.job.name }}</bdi> will be permanently deleted.</p>
+      <template v-if="deleteReview.usage.lists.length || deleteReview.usage.channels.length">
+        <p>This clip will be removed from the filler lists and channel assignments shown below.</p>
+        <ul v-if="deleteReview.usage.lists.length" aria-label="Affected filler lists">
+          <li v-for="list in deleteReview.usage.lists" :key="list.id"><bdi>{{ list.name }}</bdi></li>
+        </ul>
+        <ul v-if="deleteReview.usage.channels.length" aria-label="Affected channels">
+          <li v-for="channel in deleteReview.usage.channels" :key="channel.number">
+            {{ channel.number }} &middot; <bdi>{{ channel.name }}</bdi>
+            <span v-if="channel.fallback"> &middot; Fallback clip removed</span>
+            <span v-if="channel.programming"> &middot; Scheduled slots become Flex</span>
+          </li>
+        </ul>
+        <p v-if="deleteReview.usage.channels.length">Affected channels will use remaining eligible filler or their fallback screen.</p>
+      </template>
+      <div class="filler-delete-buttons">
+        <button class="btn btn-secondary" value="cancel" autofocus>Cancel</button>
+        <button class="btn btn-danger" value="delete">Delete clip</button>
+      </div>
+    </form>
+  </dialog>
   <dialog ref="videoDialog" class="filler-video-dialog" aria-labelledby="filler-video-title" @close="playingClip = null">
     <div v-if="playingClip" class="filler-fields">
       <div class="filler-inline"><h6 id="filler-video-title">{{ playingClip.name }}</h6>

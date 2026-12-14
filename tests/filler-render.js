@@ -5,10 +5,40 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { recipeFrom, mixAudio, renderFiller } = require('../src/services/filler-render');
+const { layoutFillerText } = require('../src/services/filler-text');
+
+const resume = 'Your programming will resume shortly';
+
+function textRows(frame) {
+    const rows = [];
+    for (let y = 0; y < 180; y++) {
+        let left = 320, right = -1;
+        for (let x = 0; x < 320; x++) {
+            if (frame[(y * 320 + x) * 3] > 170) {
+                left = Math.min(left, x);
+                right = x;
+            }
+        }
+        if (right < 0) continue;
+        const previous = rows.at(-1);
+        if (previous?.bottom === y - 1) {
+            previous.left = Math.min(previous.left, left);
+            previous.right = Math.max(previous.right, right);
+            previous.bottom = y;
+        } else rows.push({ left, right, top: y, bottom: y });
+    }
+    return rows;
+}
 
 async function main() {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dizquetv-filler-test-'));
     try {
+        const centered = layoutFillerText(resume, 'center');
+        assert.equal(centered.lines.length, 2);
+        assert.equal(centered.lines.join(' '), resume);
+        assert(layoutFillerText('Back soon', 'center').size > layoutFillerText('W'.repeat(80), 'center').size);
+        assert.deepEqual(layoutFillerText('First\n\nSecond', 'lower').lines, ['First', '', 'Second']);
+        assert.equal(layoutFillerText('1\n2\n3\n4\n5\n6\n7', 'center'), null);
         const one = randomUUID(), two = randomUUID();
         const inputs = new Map();
         for (const [id, value] of [[one, 6000], [two, 14000]]) {
@@ -57,8 +87,8 @@ async function main() {
             assert.deepEqual([video.width, video.height, video.avg_frame_rate], [1280, 720, '30/1']);
             assert.equal(Number(video.duration), 2);
             assert.deepEqual([audio.codec_name, audio.channels], ['aac', 2]);
-            const decode = timestamp => {
-                const result = spawnSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-v', 'error', '-ss', timestamp, '-i', file,
+            const decode = (timestamp, source = file) => {
+                const result = spawnSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-v', 'error', '-ss', timestamp, '-i', source,
                     '-frames:v', '1', '-vf', 'scale=320:180', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
                 assert.equal(result.status, 0, result.stderr?.toString());
                 assert.equal(result.stdout.length, 320 * 180 * 3);
@@ -70,6 +100,34 @@ async function main() {
             const cancel = new AbortController();
             cancel.abort();
             await assert.rejects(mixAudio(recipe, cancel.signal), { code: 'FILLER_CANCELED' });
+            for (const position of ['center', 'lower']) {
+                const work = await fs.mkdtemp(path.join(root, 'placement-'));
+                const output = await renderFiller(process.env.FFMPEG_PATH || 'ffmpeg',
+                    recipeFrom({ ...original, position, duration: 3000, motion: 'cut', policy: null, tracks: [],
+                        texts: [resume, 'W'.repeat(80), 'THE LONGER LINE\nSHORT'] }, resolve), { work, font });
+                const rows = textRows(decode('0.5', output));
+                assert.equal(rows.length, 2, JSON.stringify(rows));
+                if (position === 'center') {
+                    for (const row of rows) {
+                        assert(Math.abs((row.left + row.right) / 2 - 160) < 3, JSON.stringify(rows));
+                        assert(row.bottom - row.top >= 16, JSON.stringify(rows));
+                    }
+                    assert(Math.abs((rows[0].top + rows[1].bottom) / 2 - 90) < 4, JSON.stringify(rows));
+                } else {
+                    assert(rows.every(row => Math.abs(row.left - 24) < 3), JSON.stringify(rows));
+                    assert(rows.at(-1).bottom <= 153 && rows[0].top > 90, JSON.stringify(rows));
+                }
+                const wide = textRows(decode('1.5', output));
+                assert(wide.length >= 2 && wide.every(row => row.left >= 22 && row.right <= 300), JSON.stringify(wide));
+                const unequal = textRows(decode('2.5', output));
+                assert.equal(unequal.length, 2);
+                assert(unequal[0].right - unequal[0].left > 2 * (unequal[1].right - unequal[1].left));
+                if (position === 'center') {
+                    assert(unequal.every(row => Math.abs((row.left + row.right) / 2 - 160) < 3), JSON.stringify(unequal));
+                } else {
+                    assert(unequal.every(row => Math.abs(row.left - 24) < 3), JSON.stringify(unequal));
+                }
+            }
         }
         console.log('Filler render tests passed.');
     } finally {

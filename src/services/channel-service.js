@@ -116,7 +116,7 @@ class ChannelService extends events.EventEmitter {
             const identity = { ...this.recovery.identity(current), instance: this.recovery.instance };
             if (!expected || expected.id !== identity.id || expected.revision !== identity.revision ||
                 expected.instance !== identity.instance) throw conflict();
-            const state = update(current);
+            const state = await update(current);
             if (state === current._hardBreaks) return current;
             const settlement = { ...current, _hardBreaks: state };
             const landed = state?.generation && airingClock.settle(settlement,
@@ -143,11 +143,25 @@ class ChannelService extends events.EventEmitter {
             if (generatedState && (channel._sourceAutomation?.enabled || channel._hardBreaks || channel.onDemand?.isOnDemand)) {
                 throw new RangeError('Turn off followed sources, scheduled breaks, and on-demand mode first.');
             }
+
             const saved = await this.recovery.commit(number, channel, { expected, generatedState });
             channelCache.saveChannelConfig(number, saved);
             this.emit('channel-update', { channelNumber: number, channel: saved });
             return saved;
         });
+    }
+
+    // Called while the channel recovery lock is held by the filler deletion.
+    async saveGeneratedClipRemoval(channel, activeBreak) {
+        const options = {};
+        if (activeBreak) {
+            options.hardBreakState = { ...channel._hardBreaks };
+            delete options.hardBreakState.clip;
+        }
+        const saved = await this.recovery.commit(channel.number, channel, options);
+        channelCache.saveChannelConfig(channel.number, saved, { preservePlayback: true });
+        this.emit('channel-update', { channelNumber: channel.number, channel: saved,
+            ignoreOnDemand: true, preservePlayback: true });
     }
 
     async saveChannel(number, channelJson, options) {
@@ -168,6 +182,10 @@ class ChannelService extends events.EventEmitter {
             previousChannel = existing == null ? null : JSON.parse(JSON.stringify(existing));
         }
         let channel = cleanUpChannel(channelJson);
+        if (options?.ignoreOnDemand !== true && this.assertGeneratedClips) {
+            await this.assertGeneratedClips(channel.fallback);
+            await this.assertGeneratedClips(channel.programs);
+        }
         if (options?.generatedState && !channel.programs.length) {
             channel.duration = 24 * 60 * 60 * 1000;
             channel.programs = [{ isOffline: true, duration: channel.duration }];

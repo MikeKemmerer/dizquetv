@@ -540,7 +540,12 @@ Use a preset or upload a PNG, JPEG or WebP background. The soundtrack can use
 up to eight trimmed selections from uploaded files or a saved, authorized
 Plex connection. When audio runs short, add another track, loop the sequence
 or leave the rest silent. Watch the completed clip before attaching it to a
-filler list. Unlinking does not remove the generated file.
+filler list. Unlinking does not remove the generated file. To permanently
+remove it, choose **Delete clip** in the generated library. The confirmation
+shows any affected filler lists and channels. Deletion removes the clip from
+those lists without deleting the lists themselves. If the clip was a channel's
+only fallback clip, that channel uses its fallback picture instead. Direct
+programming entries become Flex of the same duration.
 
 Uploaded and Plex soundtrack sources can be up to 15 minutes and 64 MiB each
 before trimming; background uploads are limited to 8 MiB. Select a saved Plex

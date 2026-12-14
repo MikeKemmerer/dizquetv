@@ -6,6 +6,8 @@ const { once } = require('node:events');
 const { randomUUID } = require('node:crypto');
 const express = require('express');
 const FillerDB = require('../src/dao/filler-db');
+const ChannelDB = require('../src/dao/channel-db');
+const ChannelService = require('../src/services/channel-service');
 const { FillerGenerator } = require('../src/services/filler-generator');
 const router = require('../src/services/filler-generator-api');
 
@@ -29,7 +31,11 @@ async function main() {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'dizquetv-fillers-'));
     const fillerFolder = path.join(root, 'filler');
     await fs.mkdir(fillerFolder);
-    const fillerDB = new FillerDB(fillerFolder, {});
+    const channelFolder = path.join(root, 'channels');
+    await fs.mkdir(channelFolder);
+    const channelDB = new ChannelDB(channelFolder);
+    const channelService = new ChannelService(channelDB);
+    const fillerDB = new FillerDB(fillerFolder, channelService);
     const sources = ['Original Plex clip', 'Second Plex clip'].map((title, i) => ({
         title, serverKey: 'Plex', plexFile: `/parts/${i}`, duration: 4000,
     }));
@@ -49,6 +55,7 @@ async function main() {
             return file;
         } }),
     });
+    channelService.assertGeneratedClips = fillerDB.assertGeneratedClips = items => generator.assertClipReferences(items);
     const app = express();
     let grant;
     let tone;
@@ -228,13 +235,70 @@ async function main() {
             await waitFor(generator, waiting[3], 'ready');
             assert.equal((await generator.list()).find(record => record.id === waiting[0]).state, 'canceled');
         }
+        const usage = async () => {
+            const response = await http(`/clips/${job}/usage`);
+            assert.equal(response.status, 200);
+            return response.json();
+        };
+        const remove = revision => http(`/clips/${job}`, {
+            method: 'DELETE', headers: revision ? { 'X-Filler-Usage-Revision': revision } : {},
+        });
+        const unused = await usage();
+        assert.deepEqual(unused.lists, []);
+        assert.deepEqual(unused.channels, []);
+        assert.equal((await remove()).status, 409);
+        assert.equal((await attach()).status, 204);
+        const clip = updated.content[2];
+        const anotherList = await fillerDB.createFiller({ name: 'Other list', content: [clip, clip] });
+        const programs = [{ isOffline: true, duration: 60000 }];
+        await channelService.saveChannel(7, { number: 7, name: 'Assigned list', duration: 60000, programs,
+            fallback: [], fillerCollections: [{ id, weight: 100, cooldown: 0 }] });
+        await channelService.saveChannel(8, { number: 8, name: 'Direct fallback', duration: 60000, programs,
+            offlineMode: 'clip', fallback: [clip], fillerCollections: [] });
+        await channelService.saveChannel(9, { number: 9, name: 'Direct assignment', duration: 60000,
+            programs: [{ ...clip, duration: 2000 }, { isOffline: true, duration: 58000 }],
+            fallback: [], fillerCollections: [] });
+        const before = await channelDB.getChannel(8);
+        assert.equal((await remove(unused.revision)).status, 409);
+        assert.equal((await fillerDB.getFiller(id)).content.at(-1).generatedClipId, job);
+        assert.equal((await channelDB.getChannel(8)).fallback.length, 1);
+        const used = await usage();
+        assert.deepEqual(used.lists.map(list => [list.name, list.count]).sort(), [['Other list', 2], ['Test list', 1]]);
+        assert.deepEqual(used.channels.map(channel => [channel.number, channel.fallback, channel.programming, channel.lists]),
+            [[7, 0, 0, [id]], [8, 1, 0, []], [9, 0, 1, []]]);
+        assert.equal((await remove(used.revision)).status, 204);
+        assert.deepEqual((await fillerDB.getFiller(id)).content, sources);
+        assert.deepEqual((await fillerDB.getFiller(anotherList)).content, []);
+        assert.deepEqual((await channelDB.getChannel(7)).fillerCollections, [{ id, weight: 100, cooldown: 0 }]);
+        const after = await channelDB.getChannel(8);
+        assert.equal(after.offlineMode, 'pic');
+        assert.deepEqual(after.fallback, []);
+        assert.deepEqual(after.programs, before.programs);
+        assert.equal(after.startTime, before.startTime);
+        assert.notEqual(after._revision, before._revision);
+        assert.deepEqual((await channelDB.getChannel(9)).programs,
+            [{ isOffline: true, duration: 2000 }, { isOffline: true, duration: 58000 }]);
+        await assert.rejects(fillerDB.saveFiller(id, updated), { code: 'FILLER_CLIP_REMOVED' });
+        await assert.rejects(channelService.saveChannel(8, before), { code: 'FILLER_CLIP_REMOVED' });
+        assert.equal((await attach()).status, 404);
+        assert.equal((await http(`/clips/${job}`)).status, 404);
+        await assert.rejects(fs.stat(path.join(generator.assets, `${job}.mp4`)), { code: 'ENOENT' });
+        await assert.rejects(fs.stat(path.join(generator.assets, `${job}.json`)), { code: 'ENOENT' });
+        const unassignedJob = randomUUID();
+        assert.equal((await submit(`/jobs/${unassignedJob}`, recipe)).status, 202);
+        await waitFor(generator, unassignedJob, 'ready');
+        const pending = randomUUID();
+        await fs.writeFile(path.join(generator.assets, `${pending}.json`), JSON.stringify({ id: pending, state: 'deleting' }));
+        await fs.writeFile(path.join(generator.assets, `${pending}.mp4`), 'interrupted deletion');
         await generator.stop();
         const interrupted = randomUUID();
         await fs.writeFile(path.join(generator.assets, `${interrupted}.json`), JSON.stringify({ id: interrupted, state: 'rendering' }));
         const restart = new FillerGenerator({ root });
         assert.equal((await restart.list()).find(item => item.id === interrupted).error, 'FILLER_INTERRUPTED');
-        assert.equal((await restart.asset(job)).record.name, recipe.name);
-        console.log('Filler generator queue, HTTP, attachment and restart checks passed.');
+        assert.equal((await restart.asset(unassignedJob)).record.name, recipe.name);
+        await assert.rejects(restart.asset(job), { code: 'FILLER_JOB_NOT_FOUND' });
+        await assert.rejects(fs.stat(path.join(generator.assets, `${pending}.mp4`)), { code: 'ENOENT' });
+        console.log('Filler generator queue, HTTP, confirmed deletion and restart checks passed.');
     } finally {
         await generator.stop();
         const closed = once(server, 'close');

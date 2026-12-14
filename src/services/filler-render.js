@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { WIDTH, HEIGHT, SIDE, layoutFillerText } = require('./filler-text');
 
 const RATE = 48000;
 const BYTES_PER_FRAME = 4;
@@ -8,8 +9,6 @@ const FADE_MS = 250;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const MAX_FILE = 32 * 1024 * 1024;
 const MAX_AUDIO_MS = 15 * 60 * 1000;
-const WIDTH = 1280;
-const HEIGHT = 720;
 
 function failure(code, status = 400) {
     return Object.assign(new Error(code), { code, status });
@@ -151,47 +150,36 @@ function preset(look) {
     return Buffer.concat([header, pixels]);
 }
 
-function formattedText(text) {
-    const lines = text.split('\n').flatMap(line => {
-        const characters = [...line];
-        const chunks = [];
-        while (characters.length > 18) {
-            const split = characters.slice(0, 19).lastIndexOf(' ');
-            chunks.push(characters.splice(0, split > 0 ? split + 1 : 18).join('').trimEnd());
-        }
-        chunks.push(characters.join(''));
-        return chunks;
-    });
-    if (lines.length > 6) throw failure('FILLER_TEXT_TOO_TALL');
-    return lines.join('\n');
-}
-
-function textFilters(recipe) {
+function textFilters(recipe, layouts) {
     const at = i => (i * recipe.duration / recipe.texts.length / 1000).toFixed(6);
     const fade = Math.min(.35, recipe.duration / recipe.texts.length / 2000).toFixed(6);
-    return recipe.texts.map((_, i) => {
+    return layouts.flatMap(({ lines, size, leading, top }, i) => {
         const start = at(i), end = at(i + 1);
         const alpha = recipe.motion === 'cut' ? `gte(t,${start})*lt(t,${end})` :
             `clip((t-${start})/${fade},0,1)*${i === recipe.texts.length - 1
                 ? '1' : `clip(1-(t-${end})/${fade},0,1)`}`;
-        return `drawtext=fontfile=font.ttf:textfile=text-${i}.txt:expansion=none:fontsize=58:fontcolor=white:` +
-            `x=${recipe.position === 'lower' ? '76' : '(w-text_w)/2'}:` +
-            `y=${recipe.position === 'lower' ? 'h-text_h-48' : '(h-text_h)/2'}:alpha='${alpha}'`;
+        return lines.flatMap((line, row) => line ? [
+            `drawtext=fontfile=font.ttf:textfile=text-${i}-${row}.txt:expansion=none:fontsize=${size}:fontcolor=white:` +
+            `x=${recipe.position === 'lower' ? SIDE : '(w-text_w)/2'}:` +
+            `y=${top + (row + .5) * leading}-text_h/2:alpha='${alpha}'`
+        ] : []);
     });
 }
 
 async function renderFiller(binary, recipe, { work, font, signal }) {
-    const texts = recipe.texts.map(formattedText);
+    const layouts = recipe.texts.map(text => layoutFillerText(text, recipe.position));
+    if (layouts.some(layout => !layout)) throw failure('FILLER_TEXT_TOO_TALL');
     const background = recipe.image ? 'background.ppm' : 'preset.ppm';
     await Promise.all([
         recipe.image ? fs.copyFile(recipe.image.file, path.join(work, background)) : fs.writeFile(path.join(work, background), preset(recipe.look)),
         fs.copyFile(font, path.join(work, 'font.ttf')),
-        ...texts.map((text, i) => fs.writeFile(path.join(work, `text-${i}.txt`), text)),
+        ...layouts.flatMap(({ lines }, i) => lines.flatMap((line, row) => line
+            ? [fs.writeFile(path.join(work, `text-${i}-${row}.txt`), line)] : [])),
         mixAudio(recipe, signal).then(pcm => fs.writeFile(path.join(work, 'audio.pcm'), pcm)),
     ]);
     const video = [
         ...(recipe.image ? ['drawbox=t=fill:c=black@0.58'] : []),
-        ...textFilters(recipe), 'format=yuv420p',
+        ...textFilters(recipe, layouts), 'format=yuv420p',
     ].join(',');
     await runFfmpeg(binary, [
         '-filter_threads', '2', '-protocol_whitelist', 'file', '-framerate', '30',

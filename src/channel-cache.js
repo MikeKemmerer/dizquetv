@@ -217,6 +217,12 @@ function clearPlayback(channelId) {
     delete playbackLeases[channelId];
 }
 
+function forgetGeneratedClip(id) {
+    for (const number of Object.keys(cache)) {
+        if (cache[number].lineupItem.generatedClipId === id) delete cache[number];
+    }
+}
+
 function clear() {
     //it's not necessary to clear the playback cache and it may be undesirable
     configCache = {};
@@ -239,4 +245,5 @@ module.exports = {
     invalidateChannelConfig: invalidateChannelConfig,
     getFillerLastPlayTime: getFillerLastPlayTime,
     clearPlayback: clearPlayback,
+    forgetGeneratedClip,
 }
