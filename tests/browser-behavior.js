@@ -53,11 +53,11 @@ async function run() {
     let fillerDecisionMode = 'empty'
     let sourceMode = 'disabled', failSourceSave = false, sourceChecks = 0
     const generatorJobs = []
+    let fillerInUse = false, clipDeletes = 0
     let generatorInputs = 0
     let exposeGenreSample = false
     let releaseLogo
     const delayedLogo = new Promise(resolve => { releaseLogo = resolve })
-    let fillerInUse = false, clipDeletes = 0
     try {
         const bundle = await build({
             entryPoints: [path.join(root, 'web/app.js')], bundle: true, write: false,
@@ -218,7 +218,7 @@ async function run() {
                 if (pathname === '/api/ffmpeg-settings') return send(200, { targetResolution: '1920x1080' })
                 if (pathname === '/api/fillers') return send(200, [])
                 if (pathname === '/api/filler-generator/jobs') return send(200, generatorJobs)
-                if (process.env.FILLER_CLIP_FIXTURE_PATH &&
+                if (req.method === 'GET' && process.env.FILLER_CLIP_FIXTURE_PATH &&
                     generatorJobs.some(job => pathname === `/api/filler-generator/clips/${job.id}`)) {
                     return send(200, fs.readFileSync(process.env.FILLER_CLIP_FIXTURE_PATH), 'video/mp4')
                 }
@@ -1319,6 +1319,28 @@ async function run() {
         }
         await page.setViewportSize({ width: 320, height: 720 })
         await assertFits(page)
+        const deleteClip = composer.getByRole('button', { name: 'Delete clip', exact: true })
+        const deleteDialog = page.getByRole('dialog', { name: 'Delete generated clip?' })
+        const keepClip = deleteDialog.getByRole('button', { name: 'Cancel' })
+        await deleteClip.press('Enter')
+        await deleteDialog.waitFor()
+        assert(await keepClip.evaluate(button => button === document.activeElement))
+        assert.equal(await deleteDialog.getByRole('list').count(), 0)
+        await page.keyboard.press('Escape')
+        await deleteDialog.waitFor({ state: 'hidden' })
+        assert.equal(clipDeletes, 0)
+        assert(await deleteClip.evaluate(button => button === document.activeElement))
+        await deleteClip.click()
+        fillerInUse = true
+        await deleteDialog.getByRole('button', { name: 'Delete clip', exact: true }).click()
+        await composer.getByText('Clip usage changed.', { exact: false }).waitFor()
+        assert.equal(generatorJobs.length, 1)
+        await deleteClip.click()
+        await deleteDialog.getByText('Evening filler', { exact: true }).waitFor()
+        await deleteDialog.getByText('Evening channel', { exact: true }).waitFor()
+        await deleteDialog.getByRole('button', { name: 'Delete clip', exact: true }).click()
+        await composer.getByText('Generated clip deleted.', { exact: true }).waitFor()
+        assert.equal(generatorJobs.length, 0)
         await page.goto(`${origin}/#!/channels`)
         await page.getByRole('button', { name: 'Create channel' }).click()
         await editor.locator('#channelNumber').fill('37')
@@ -1386,28 +1408,6 @@ async function run() {
             await stage.getByText('Shortcuts work', { exact: false }).waitFor()
             await live.focus()
             await stage.getByRole('button', { name: 'Stop watching' }).click()
-        const deleteClip = composer.getByRole('button', { name: 'Delete clip', exact: true })
-        const deleteDialog = page.getByRole('dialog', { name: 'Delete generated clip?' })
-        const keepClip = deleteDialog.getByRole('button', { name: 'Cancel' })
-        await deleteClip.press('Enter')
-        await deleteDialog.waitFor()
-        assert(await keepClip.evaluate(button => button === document.activeElement))
-        assert.equal(await deleteDialog.getByRole('list').count(), 0)
-        await page.keyboard.press('Escape')
-        await deleteDialog.waitFor({ state: 'hidden' })
-        assert.equal(clipDeletes, 0)
-        assert(await deleteClip.evaluate(button => button === document.activeElement))
-        await deleteClip.click()
-        fillerInUse = true
-        await deleteDialog.getByRole('button', { name: 'Delete clip', exact: true }).click()
-        await composer.getByText('Clip usage changed.', { exact: false }).waitFor()
-        assert.equal(generatorJobs.length, 1)
-        await deleteClip.click()
-        await deleteDialog.getByText('Evening filler', { exact: true }).waitFor()
-        await deleteDialog.getByText('Evening channel', { exact: true }).waitFor()
-        await deleteDialog.getByRole('button', { name: 'Delete clip', exact: true }).click()
-        await composer.getByText('Generated clip deleted.', { exact: true }).waitFor()
-        assert.equal(generatorJobs.length, 0)
             assert.equal(await live.getAttribute('src'), null)
             await page.getByRole('link', { name: 'Open dedicated Browser TV' }).click()
             await page.waitForURL('**/#!/browser-tv')
