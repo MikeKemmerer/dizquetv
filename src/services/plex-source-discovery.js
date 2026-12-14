@@ -140,6 +140,8 @@ class PlexSourceDiscovery {
                     }
                     if (meta.type !== source.mediaType &&
                         !(source.mediaType === 'video' && ['movie', 'episode'].includes(meta.type))) throw failure('SOURCE_INVALID_RESPONSE');
+                    // Like Add once, leave items without a playable duration eligible for a later scan.
+                    if (meta.duration === undefined || meta.duration === 0) continue;
                     if (!Number.isSafeInteger(meta.duration) || meta.duration <= 0) throw failure('SOURCE_INVALID_RESPONSE');
                     if (meta.type === 'episode' && (!Number.isSafeInteger(meta.parentIndex) || meta.parentIndex < 0 ||
                         !Number.isSafeInteger(meta.index) || meta.index < 0)) throw failure('SOURCE_INVALID_RESPONSE');
