@@ -84,7 +84,7 @@ class GeneratedChannels {
         }
         const relay = definition.type === 'weatherstar';
         const active = [...this.active.values()].filter(item => Boolean(item.bridge) === relay).length;
-        if (this.closed || (!job && active >= (relay ? 1 : 2))) return res.status(503).send('Generated channel capacity reached.');
+        if (this.closed || (!job && active >= 2)) return res.status(503).send('Generated channel capacity reached.');
         if (!job) {
             const bridge = definition.type === 'weatherstar' ? this.weatherstar(channel.number, definition.zip) : null;
             if (definition.type === 'weatherstar' && !bridge) return res.status(503).send('WeatherStar bridge is not configured.');

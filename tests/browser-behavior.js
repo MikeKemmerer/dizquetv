@@ -1482,15 +1482,18 @@ async function run() {
             assert(await banner.evaluate(el => el === document.activeElement))
             await banner.getByRole('button', { name: 'Close info' }).press('Enter')
             assert(await info.evaluate(el => el === document.activeElement))
+            let boundaryRequests = 0
             await page.route('**/api/guide/now-next?channel=7', route => {
+                if (boundaryRequests++ === 1) return route.fulfill({ status: 503, json: {} })
                 const sampledAt = Date.now()
                 return route.fulfill({ json: { sampledAt, updatedAt: sampledAt, freshUntil: sampledAt + 3600000,
                     channels: { 7: { now: { title: 'Ending soon', start: new Date(sampledAt - 3000).toISOString(),
                         stop: new Date(sampledAt + 1500).toISOString() } } } } })
-            }, { times: 1 })
+            }, { times: 2 })
             await info.click()
             await banner.getByRole('heading', { name: 'Ending soon' }).waitFor()
-            await banner.getByRole('heading', { name: 'Synthetic on air' }).waitFor({ timeout: 5000 })
+            await banner.getByText('Program information unavailable').waitFor()
+            await banner.getByRole('heading', { name: 'Synthetic on air' }).waitFor({ timeout: 10000 })
             await stage.getByRole('button', { name: 'Guide', exact: true }).click()
             await stage.getByText('Now: Synthetic on air — The Mystery Clock', { exact: true }).waitFor()
             await stage.getByText('Next: Synthetic up next', { exact: true }).waitFor()

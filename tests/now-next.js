@@ -53,8 +53,12 @@ try {
 }
 async function checkApi() {
     const app = express();
-    const db = { 'xmltv-settings': { find: () => [{ refresh: 2 }] } };
-    const guideService = { getNowNext: (_sample, channel) => guide.getNowNext(now, channel) };
+    let refresh = 2;
+    const db = { 'xmltv-settings': { find: () => [{ refresh }] } };
+    const guideService = {
+        getNowNext: (_sample, channel) => guide.getNowNext(now, channel),
+        get cachedUntil() { return guide.cachedUntil; },
+    };
     app.use(router(db, {}, {}, {}, {}, guideService, {}, {}, {}));
     const server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -71,6 +75,17 @@ async function checkApi() {
         assert.deepEqual(Object.keys(detailed.channels), ['7']);
         assert.equal(detailed.channels[7].now.summary.length, 360);
         assert.equal((await fetch(url + '?channel=7&channel=8')).status, 400);
+        refresh = 0;
+        const coverage = now + 10 * 3600000;
+        guide.currentUpdate = now - 2 * 3600000;
+        guide.currentLimit = coverage;
+        guide.buildItManaged = async () => guide.cached;
+        guide.refreshXML = async () => {};
+        await guide.buildIt();
+        guide.currentLimit += 3600000;
+        const manual = await (await fetch(url + '?channel=7')).json();
+        assert.equal(manual.channels[7].now.title, 'At noon');
+        assert.equal(manual.freshUntil, coverage);
         console.log('Now and Next checks passed.');
     } finally {
         await new Promise(resolve => server.close(resolve));

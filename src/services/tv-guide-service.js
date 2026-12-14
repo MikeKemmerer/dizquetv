@@ -481,6 +481,7 @@ class TVGuideService extends events.EventEmitter
     async buildIt(lastRetry) {
         try {
             this.cached = await this.buildItManaged();
+            this.cachedUntil = this.currentLimit;
             console.log("Internal TV Guide data refreshed at " + (new Date()).toLocaleString() );
             await this.refreshXML();
         } catch(err) {

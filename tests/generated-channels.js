@@ -212,10 +212,11 @@ async function run() {
     const configs = [null, { type: 'guide', music: { skipBroken: true } }, { type: 'weather', locations, music: { skipBroken: true } },
         { type: 'music', visual: 'waveform', music: {} }, { type: 'music', visual: 'artwork', music: {} },
         ...Array.from({ length: 3 }, () => ({ type: 'weatherstar', zip: '02108' })),
-        { type: 'weatherstar', zip: '02108', music: {} }, { type: 'weatherstar', zip: '02108', music: { unavailable: true } },
+        { type: 'weatherstar', zip: '02108', music: {} }, { type: 'weatherstar', zip: '63101', music: { unavailable: true } },
         { type: 'music', visual: 'black', music: { delayed: true } }];
     const app = express();
-    app.get('/zip/02108/stream/:file', (req, res) => {
+    app.get('/zip/:zip/stream/:file', (req, res) => {
+        if (!['02108', '63101'].includes(req.params.zip)) return res.sendStatus(404);
         const file = bridgeFiles.get(req.params.file);
         if (!file) return res.sendStatus(404);
         if (req.params.file.endsWith('.m3u8')) res.type('application/vnd.apple.mpegurl');
@@ -260,9 +261,9 @@ async function run() {
         assert.equal((await fetch(`${url}/m3u8?channel=1`)).status, 409);
         const [frames, guideAudio, weatherAudio] = await Promise.all([
             watch(1, '/video', true), listen(1, '/stream', '6'), listen(2, '/video', '6'),
-            watch(8),
+                watch(8), watch(9),
         ]);
-        assert.equal(remuxes, 1, 'WeatherStar must be available alongside both local generated encoders');
+            assert.equal(remuxes, 2, 'Two WeatherStar channels must be available alongside both local generated encoders');
         for (const pcm of [guideAudio, weatherAudio]) {
             assert(toneLevel(pcm) > 40, 'The first soundtrack track failed to play');
             assert(toneLevel(pcm.subarray(2.5 * 96000), 750) > 40, 'The soundtrack did not advance past the corrupt track');

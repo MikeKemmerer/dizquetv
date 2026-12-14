@@ -191,6 +191,7 @@ module.exports = {
             this.infoClock = null;
             this.infoRequest?.abort();
             this.infoRequest = null;
+            this.infoRetryAt = null;
             this.infoMode = '';
             this.infoSample = null;
             this.scheduleTime = null;
@@ -218,12 +219,19 @@ module.exports = {
             } catch { /* Channel identity remains available without the guide. */ }
             finally {
                 clearTimeout(timeout);
-                if (this.infoRequest === request) this.infoRequest = null;
+                if (this.infoRequest === request) {
+                    this.infoRequest = null;
+                    this.infoRetryAt = this.infoSample ? null : performance.now() + 5000;
+                }
             }
         },
         updateInfoClock() {
             const sample = this.infoSample;
-            if (!sample) return;
+            if (!sample) {
+                if (this.infoMode === 'pinned' && !this.infoRequest &&
+                    this.infoRetryAt != null && performance.now() >= this.infoRetryAt) this.refreshInfo();
+                return;
+            }
             this.scheduleTime = sample.sampledAt + performance.now() - sample.receivedAt;
             if (this.scheduleTime >= sample.refreshAt && !this.infoRequest) {
                 this.infoSample = null;
