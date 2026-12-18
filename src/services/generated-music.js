@@ -99,7 +99,9 @@ function generatedMusic(db, { cloud, enabled, now, cacheDir,
                 const art = [item.parentThumb, item.thumb, item.grandparentThumb].find(artPath);
                 return [{ path: part.key, bytes: part.size, duration: item.duration,
                     updatedAt: Number.isSafeInteger(item.updatedAt) ? item.updatedAt : null, title: label(item.title),
-                    artist: label(item.grandparentTitle), art }];
+                    artist: label(item.originalTitle) || label(item.grandparentTitle), album: label(item.parentTitle),
+                    year: [item.parentYear, item.year].find(year => Number.isInteger(year) && year >= 1000 && year <= 9999),
+                    art }];
             });
         },
         open: (bound, track, signal) => soundtrack(bound, track, signal, false),

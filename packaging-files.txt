@@ -9,6 +9,9 @@ resources/default-custom.css
 resources/dizquetv.png
 resources/favicon.svg
 resources/font.ttf
+resources/SourceSans3-OFL.md
+resources/SourceSans3-Regular.otf
+resources/SourceSans3-Semibold.otf
 tools/weatherstar-capture.cjs
 resources/fontawesome-free-5.15.4-web.zip
 resources/generic-error-screen.png
@@ -64,6 +67,7 @@ src/services/generated-channel.js
 src/services/generated-guide.js
 src/services/generated-music.js
 src/services/generated-music-cache.js
+src/services/generated-music-display.js
 src/services/plex-home-music.js
 src/services/weather-forecast.js
 src/services/media-diagnostics.js

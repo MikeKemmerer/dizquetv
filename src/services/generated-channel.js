@@ -7,10 +7,12 @@ const { finished } = require('node:stream/promises');
 const { setTimeout: delay } = require('node:timers/promises');
 const { Random } = require('random-js');
 const { GUIDE_REFRESH, guideDisplay, guideWindow, guideBoard, renderGuide } = require('./generated-guide');
+const { ART_SIZE, BACKGROUND, FONTS, PLATE_WIDTH, artworkPlateFilters, musicFields, musicFilters } =
+    require('./generated-music-display');
 const random = new Random();
-const ART_SIZE = 384;
-const DEFAULT_ART = Buffer.concat([Buffer.from(`P6\n${ART_SIZE} ${ART_SIZE}\n255\n`),
-    Buffer.alloc(ART_SIZE * ART_SIZE * 3, 35)]);
+const DEFAULT_ART = Buffer.concat([Buffer.from(`P6\n${PLATE_WIDTH} ${ART_SIZE}\n255\n`),
+    Buffer.alloc(PLATE_WIDTH * ART_SIZE * 3, Buffer.from(BACKGROUND.slice(2), 'hex'))]);
+const PCM_BYTES_PER_MS = 48000 * 2 * 2 / 1000;
 
 const text = (value, limit) => String(value ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, limit);
 const stamp = date => Number.isFinite(date) ? new Date(date).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'Unavailable';
@@ -107,6 +109,20 @@ class GeneratedChannels {
     }
 
     async updateBoard(job) {
+        if (job.definition.type === 'music') {
+            if (job.definition.visual === 'black' || job.stopped) return;
+            const artwork = job.definition.visual === 'artwork';
+            const fields = musicFields(job.track, (job.playedBytes || 0) / PCM_BYTES_PER_MS, artwork);
+            job.musicFields ??= {};
+            for (const [file, value] of Object.entries(fields)) {
+                if (artwork && file !== 'time') continue;
+                if (job.musicFields[file] === value) continue;
+                await fs.writeFile(path.join(job.dir, `${file}.tmp`), value);
+                await fs.rename(path.join(job.dir, `${file}.tmp`), path.join(job.dir, `${file}.txt`));
+                job.musicFields[file] = value;
+            }
+            return;
+        }
         const now = this.now();
         if (job.definition.type === 'guide') {
             const window = guideWindow(now, job.guideStep ?? 0, this.guideDisplay);
@@ -115,8 +131,7 @@ class GeneratedChannels {
             job.guideStep = window.step + 1;
             return;
         }
-        const board = job.definition.type === 'weather' ? await weatherBoard(this.forecast, job.definition.locations, now) :
-                { title: job.name, body: '', footer: job.track ? `${job.track.title}  ${job.track.artist}` : 'Plex music unavailable' };
+        const board = await weatherBoard(this.forecast, job.definition.locations, now);
         if (job.stopped) return;
         for (const [file, value] of Object.entries(board)) {
             await fs.writeFile(path.join(job.dir, `${file}.tmp`), value);
@@ -139,41 +154,43 @@ class GeneratedChannels {
             for (const [index, track] of cycle.entries()) {
                 if (job.stopped) return;
                 job.track = track;
-                job.preparedArt = upcoming?.track === track ? upcoming.art : null;
+                job.playedBytes = 0;
+                const preparedArt = upcoming?.track === track ? upcoming.art : null;
                 const next = index + 1 < cycle.length ? Promise.resolve(cycle[index + 1]) :
                     (nextCycle = readCycle()).then(tracks => tracks[0]);
                 const download = new AbortController();
                 const signal = AbortSignal.any([job.abort.signal, download.signal]);
+                const art = artwork && this.updateArt(job, track, preparedArt, signal).catch(() => {});
                 const prepared = {};
                 upcoming = prepared;
                 next.then(async nextTrack => {
-                    if (!nextTrack || job.stopped || signal.aborted || warming) return;
-                    warming = true;
+                    if (!nextTrack || job.stopped || signal.aborted) return;
                     prepared.track = nextTrack;
+                    if (artwork) void this.prepareArtwork(job, nextTrack, signal).then(buffer => {
+                        if (!signal.aborted) prepared.art = buffer;
+                    });
                     const sameTrack = track.path && track.path === nextTrack.path &&
                         track.bytes === nextTrack.bytes && track.updatedAt === nextTrack.updatedAt &&
                         track.duration === nextTrack.duration;
+                    if (warming || sameTrack) return;
+                    warming = true;
                     try {
-                        await Promise.allSettled([
-                            artwork && this.loadArt(job, nextTrack, signal).then(buffer => {
-                                if (!signal.aborted) prepared.art = buffer;
-                            }),
-                            !sameTrack && this.music.prefetch?.(bound, nextTrack, signal),
-                        ]);
+                        await this.music.prefetch?.(bound, nextTrack, signal);
                     } finally {
                         warming = false;
                     }
                 }).catch(() => {});
                 try {
-                    if (await this.decode(job, track)) played = true;
+                    if (await this.decode(job, track, art)) played = true;
                 } finally {
+                    if (art) await art;
                     // A canceled speculative lookup must not hold up the next decoder.
                     download.abort();
                 }
             }
             if (!played && !job.stopped) {
                 job.track = null;
-                job.preparedArt = null;
+                if (artwork) await this.updateArt(job, null, null, job.abort.signal).catch(() => {});
                 await this.decode(job);
             }
             if (!cycle.length && !job.stopped) nextCycle = readCycle();
@@ -189,11 +206,14 @@ class GeneratedChannels {
             if (!sink.writableNeedDrain) {
                 const pcm = job.pcm?.read(silence.length);
                 if (!pcm) sink.write(silence);
-                else if (pcm.length === silence.length) sink.write(pcm);
                 else {
-                    const frame = Buffer.alloc(silence.length);
-                    pcm.copy(frame);
-                    sink.write(frame);
+                    if (job.definition.type === 'music' && job.definition.visual !== 'black') job.playedBytes += pcm.length;
+                    if (pcm.length === silence.length) sink.write(pcm);
+                    else {
+                        const frame = Buffer.alloc(silence.length);
+                        pcm.copy(frame);
+                        sink.write(frame);
+                    }
                 }
             }
             const now = performance.now();
@@ -204,7 +224,7 @@ class GeneratedChannels {
         return this.audio(job);
     }
 
-    async decode(job, track) {
+    async decode(job, track, pictureReady) {
         if (job.stopped) return false;
         if (!track) {
             await delay(3000, undefined, { signal: job.abort.signal }).catch(() => {});
@@ -215,7 +235,13 @@ class GeneratedChannels {
         try {
             if (track) input = await this.music.open(job.definition.music, track, signal);
         } catch { return false; }
-        if (!input || signal.aborted || job.stopped) { input?.destroy(); return false; }
+        if (input && pictureReady) {
+            const ignoreError = () => {};
+            input.on('error', ignoreError);
+            await pictureReady;
+            input.off('error', ignoreError);
+        }
+        if (!input || input.destroyed || input.errored || signal.aborted || job.stopped) { input?.destroy(); return false; }
         const decoder = this.launch(this.binary(), ['-hide_banner', '-loglevel', 'error', '-nostdin',
             '-protocol_whitelist', 'pipe', '-i', 'pipe:0', '-t', String((track.duration + 1000) / 1000),
             '-vn', '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', '-f', 's16le', 'pipe:1'],
@@ -261,65 +287,106 @@ class GeneratedChannels {
         }
     }
 
-    async loadArt(job, track, owner = job.abort.signal) {
-        const signal = AbortSignal.any([owner, AbortSignal.timeout(6000)]);
-        let art;
+    async renderArtwork(job, track, input, signal) {
+        signal.throwIfAborted();
+        const work = await fs.mkdtemp(path.join(job.dir, 'plate-'));
         try {
-            const input = track && await this.music.artwork(job.definition.music, track, signal);
-            if (input?.byteLength && !signal.aborted) {
-                art = await new Promise(resolve => {
-                    const proc = this.launch(this.binary(), ['-hide_banner', '-loglevel', 'error', '-nostdin',
-                        '-protocol_whitelist', 'pipe', '-max_pixels', '16000000', '-i', 'pipe:0', '-vf',
-                        `scale=${ART_SIZE}:${ART_SIZE}:force_original_aspect_ratio=decrease,pad=${ART_SIZE}:${ART_SIZE}:(ow-iw)/2:(oh-ih)/2`,
-                        '-filter_threads', '1', '-frames:v', '1', '-c:v', 'ppm', '-f', 'image2pipe', 'pipe:1'],
-                    { windowsHide: true, signal, stdio: ['pipe', 'pipe', 'ignore'] });
-                    const chunks = [];
-                    let size = 0;
-                    proc.stdin.on('error', () => {});
-                    proc.stdout.on('data', chunk => {
-                        size += chunk.length;
-                        if (size > DEFAULT_ART.length + 256) proc.kill();
-                        else chunks.push(chunk);
-                    });
-                    proc.once('error', () => resolve(null));
-                    proc.once('close', code => resolve(code === 0 && size ? Buffer.concat(chunks) : null));
-                    proc.stdin.end(Buffer.from(input));
+            const { song, artist, album } = musicFields(track, 0, true);
+            await Promise.all(Object.entries({ song, artist, album }).map(([field, value]) =>
+                fs.writeFile(path.join(work, `${field}.txt`), value)));
+            signal.throwIfAborted();
+            return await new Promise(resolve => {
+                const proc = this.launch(this.binary(), ['-hide_banner', '-loglevel', 'error', '-nostdin',
+                    ...(input ? ['-protocol_whitelist', 'pipe', '-max_pixels', '16000000', '-i', 'pipe:0'] :
+                        ['-f', 'lavfi', '-i', `color=${BACKGROUND}:s=${ART_SIZE}x${ART_SIZE}`]),
+                    '-vf', artworkPlateFilters(Boolean(input)), '-filter_threads', '1', '-frames:v', '1',
+                    '-c:v', 'ppm', '-f', 'image2pipe', 'pipe:1'],
+                { cwd: work, windowsHide: true, signal, stdio: ['pipe', 'pipe', 'ignore'] });
+                const chunks = [];
+                let size = 0;
+                proc.stdin.on('error', () => {});
+                proc.stdout.on('data', chunk => {
+                    size += chunk.length;
+                    if (size > DEFAULT_ART.length + 256) proc.kill();
+                    else chunks.push(chunk);
                 });
-            }
-        } catch { /* Missing or revoked artwork uses a neutral image. */ }
-        return art;
+                proc.once('error', () => {});
+                proc.once('close', code => resolve(code === 0 && size && !signal.aborted ? Buffer.concat(chunks) : null));
+                proc.stdin.end(input ? Buffer.from(input) : undefined);
+            });
+        } finally {
+            await fs.rm(work, { recursive: true, force: true });
+        }
     }
 
-    async updateArt(job) {
-        const track = job.track;
-        if (job.artFor === track || job.stopped) return;
-        let art;
-        try {
-            const prepared = job.preparedArt;
-            if (prepared) {
-                await this.music.check(job.definition.music);
-                art = prepared;
-            } else art = await this.loadArt(job, track);
-        } catch { /* Missing or revoked artwork uses a neutral image. */ }
-        if (job.stopped || job.track !== track) return;
-        await fs.writeFile(path.join(job.dir, 'album.tmp'), art || DEFAULT_ART);
-        await fs.rename(path.join(job.dir, 'album.tmp'), path.join(job.dir, 'album.ppm'));
-        job.artFor = track;
+    prepareArtwork(job, track, owner) {
+        const signal = AbortSignal.any([owner, AbortSignal.timeout(6000)]);
+        const pending = job.artworkPending ??= new Set();
+        const task = (async () => {
+            if (signal.aborted) return null;
+            let cancel;
+            const aborted = new Promise(resolve => {
+                cancel = () => resolve(null);
+                signal.addEventListener('abort', cancel, { once: true });
+            });
+            let input;
+            try {
+                input = await Promise.race([this.music.artwork(job.definition.music, track, signal), aborted]);
+            } finally { signal.removeEventListener('abort', cancel); }
+            return input?.byteLength ? await this.renderArtwork(job, track, input, signal) : null;
+        })().catch(() => null).finally(() => pending.delete(task));
+        pending.add(task);
+        return task;
+    }
+
+    async updateArt(job, track, prepared, signal) {
+        const publish = art => {
+            job.artWrite = (job.artWrite || Promise.resolve()).catch(() => {}).then(async () => {
+                if (signal.aborted || job.stopped || job.track !== track || job.visibleArt === art) return;
+                const temporary = path.join(job.dir, 'album.tmp');
+                await fs.writeFile(temporary, art);
+                if (signal.aborted || job.stopped || job.track !== track) return;
+                await fs.rename(temporary, path.join(job.dir, 'album.ppm'));
+                job.visibleArt = art;
+            });
+            return job.artWrite;
+        };
+        if (prepared) {
+            try {
+                const verified = await Promise.race([
+                    Promise.resolve(this.music.check(job.definition.music)).then(() => true),
+                    delay(250, false, { signal }),
+                ]);
+                if (verified) return publish(prepared);
+            } catch { /* Never display a prepared cover if the grant is no longer valid. */ }
+        }
+        const art = track && !prepared && this.prepareArtwork(job, track, signal);
+        let cover;
+        if (art) void art.then(plate => { cover = plate; });
+        const placeholder = await this.renderArtwork(job, track, null,
+            AbortSignal.any([signal, AbortSignal.timeout(1500)])).catch(() => null);
+        const readyCover = cover;
+        await publish(readyCover || placeholder || DEFAULT_ART);
+        if (art && !readyCover) void art.then(plate => plate && publish(plate)).catch(() => {});
     }
 
     async run(job) {
         if (job.bridge) return this.runWeatherstar(job);
         job.dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dizquetv-board-'));
         if (job.stopped) return;
-        await fs.copyFile(this.font, path.join(job.dir, 'font.ttf'));
-        await this.updateBoard(job);
-        if (job.stopped) return;
         const guide = job.definition.type === 'guide';
         const music = job.definition.music;
         const visualizer = job.definition.type === 'music' && job.definition.visual === 'waveform';
         const black = job.definition.type === 'music' && job.definition.visual === 'black';
         const artwork = job.definition.type === 'music' && job.definition.visual === 'artwork';
-        if (artwork) await fs.writeFile(path.join(job.dir, 'album.ppm'), DEFAULT_ART);
+        if (visualizer || artwork) {
+            await Promise.all(FONTS.map(font => fs.copyFile(path.join(path.dirname(this.font), font), path.join(job.dir, font))));
+        } else if (!black) await fs.copyFile(this.font, path.join(job.dir, 'font.ttf'));
+        await this.updateBoard(job);
+        if (artwork) {
+            await fs.writeFile(path.join(job.dir, 'album.ppm'), DEFAULT_ART);
+            job.visibleArt = DEFAULT_ART;
+        }
         if (job.stopped) return;
         const base = 'fontfile=font.ttf:reload=30:expansion=none:fontcolor=white';
         const filters = [
@@ -332,14 +399,15 @@ class GeneratedChannels {
         const encoder = job.encoder = this.launch(this.binary(), [
             '-hide_banner', '-loglevel', 'error', '-nostdin', '-re',
             ...(guide ? ['-f', 'image2', '-pattern_type', 'none', '-loop', '1', '-framerate', '2', '-i', 'guide.png'] :
-                ['-f', 'lavfi', '-i', `color=${black ? 'black' : '0x101c27'}:s=1280x720:r=30`]),
-            ...(music ? ['-f', 's16le', '-ar', '48000', '-ac', '2', '-i', 'pipe:0'] :
+                ['-f', 'lavfi', '-i', `color=${black ? 'black' : visualizer || artwork ? BACKGROUND : '0x101c27'}:s=1280x720:r=30`]),
+            ...(music ? [...(artwork || visualizer ? ['-probesize', '32', '-analyzeduration', '1'] : []),
+                '-f', 's16le', '-ar', '48000', '-ac', '2', '-i', 'pipe:0'] :
                 ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo']),
-            ...(artwork ? ['-f', 'image2', '-pattern_type', 'none', '-loop', '1', '-framerate', '1', '-i', 'album.ppm'] : []),
-            ...(visualizer ? ['-filter_complex',
-                `[1:a]asplit[listen][wave];[wave]showwaves=s=1184x380:r=30:mode=line:colors=0x7ed7de[scope];[0:v][scope]overlay=48:170,${filters.join(',')}[picture]`,
-                '-map', '[picture]', '-map', '[listen]'] : artwork ? ['-filter_complex',
-                `[0:v][2:v]overlay=(W-w)/2:168,${filters.join(',')}[picture]`, '-map', '[picture]', '-map', '1:a'] : ['-map', '0:v', '-map', '1:a',
+            // Read the mutable plate close to its presentation time, rather than filling an input queue.
+            ...(artwork ? ['-thread_queue_size', '1', '-re', '-probesize', '32', '-analyzeduration', '1',
+                '-f', 'image2', '-pattern_type', 'none', '-loop', '1', '-framerate', '12', '-i', 'album.ppm'] : []),
+            ...(artwork || visualizer ? ['-filter_complex', musicFilters(artwork), '-map', '[picture]',
+                '-map', artwork ? '1:a' : '[listen]'] : ['-map', '0:v', '-map', '1:a',
                 ...(black ? [] : ['-vf', guide ? 'fps=30' : filters.join(',')]), ...(music && !black ? ['-af', 'volume=0.35'] : [])]),
             '-filter_threads', '1', '-filter_complex_threads', '1', '-threads', '2', '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency',
             '-pix_fmt', 'yuv420p', '-g', '60', '-c:a', 'aac', '-b:a', '128k',
@@ -347,17 +415,16 @@ class GeneratedChannels {
         ], { cwd: job.dir, windowsHide: true, stdio: [music ? 'pipe' : 'ignore', 'pipe', 'ignore'] });
         encoder.stdin?.on('error', () => this.stop(job));
         const audio = music ? this.startAudio(job).catch(() => this.stop(job)) : null;
-        const interval = guide ? GUIDE_REFRESH : job.definition.type === 'music' ? 1000 : 15000;
+        const interval = guide ? GUIDE_REFRESH : visualizer || artwork ? 250 : 15000;
         let timer, pendingRefresh;
         const schedule = () => { timer = setTimeout(() => { pendingRefresh = refresh(); }, interval); };
         const refresh = async () => {
             try {
                 await this.updateBoard(job);
-                if (artwork) await this.updateArt(job);
             } catch { /* Keep the last complete screen on a transient refresh failure. */ }
             if (!job.stopped) schedule();
         };
-        schedule();
+        if (!black) schedule();
         encoder.stdout.on('data', chunk => this.broadcast(job, chunk));
         try {
             await new Promise(resolve => {
@@ -367,8 +434,10 @@ class GeneratedChannels {
         } finally {
             this.stop(job);
             clearTimeout(timer);
-            if (guide) await pendingRefresh;
+            await pendingRefresh;
             await audio;
+            await job.artWrite?.catch(() => {});
+            await Promise.allSettled(job.artworkPending || []);
         }
     }
 
