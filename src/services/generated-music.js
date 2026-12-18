@@ -9,7 +9,7 @@ const artPath = value => typeof value === 'string' && /^\/library\/metadata\/\d{
 const label = value => typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 100) : '';
 
 function generatedMusic(db, { cloud, enabled, now, cacheDir,
-    serverClient = (id, token) => plexMusic(db, id, 30000, token) } = {}) {
+    serverClient = (id, token, deadline) => plexMusic(db, id, deadline, token) } = {}) {
     const cache = cacheDir && generatedMusicCache(cacheDir);
     function connection(id, access) {
         if (typeof id !== 'string' || !/^[a-z0-9-]{1,80}$/i.test(id)) throw new RangeError('Choose a Plex server connection.');
@@ -20,7 +20,7 @@ function generatedMusic(db, { cloud, enabled, now, cacheDir,
         return grant;
     }
     const home = plexHomeMusic({ connection, serverClient, cloud, enabled, now });
-    async function scoped(id, profile, access, expectedMachine) {
+    async function scoped(id, profile, access, expectedMachine, deadline) {
         if (!numeric(profile)) throw home.unavailable();
         const initial = connection(id, access);
         const { profiles, machine } = await home.discover(id);
@@ -28,14 +28,23 @@ function generatedMusic(db, { cloud, enabled, now, cacheDir,
         if (!home.enabled(latest) || latest.uri !== initial.uri || latest.accessToken !== initial.accessToken) throw home.unavailable();
         const user = profiles.get(profile);
         if (!user?.token || expectedMachine && expectedMachine !== machine) throw home.unavailable();
-        return { plex: serverClient(id, user.token), machine, token: user.token };
+        return { plex: serverClient(id, user.token, deadline), machine, token: user.token };
     }
 
-    async function authorized(bound) {
+    async function authorized(bound, deadline) {
         const grant = connection(bound.id, bound.access);
-        const access = bound.profile === undefined ? { plex: serverClient(bound.id) } :
-            await scoped(bound.id, bound.profile, grant._sourceAccessId, bound.machine);
+        const access = bound.profile === undefined ? { plex: serverClient(bound.id, undefined, deadline) } :
+            await scoped(bound.id, bound.profile, grant._sourceAccessId, bound.machine, deadline);
         return { ...access, grant: grant._sourceAccessId };
+    }
+
+    async function soundtrack(bound, track, signal, warm) {
+        // FFmpeg can backpressure a cold download for the entire playing track.
+        const { plex, grant, machine, token } = await authorized(bound, track.duration + 20000);
+        const load = () => plex.get(track.path, { responseType: 'stream', decompress: false, signal });
+        if (!cache) return load();
+        return cache[warm ? 'prefetch' : 'open']([bound.id, grant, bound.profile, machine, token, track.path, track.bytes,
+            track.duration, track.updatedAt], track.bytes, load, signal);
     }
 
     return {
@@ -90,13 +99,8 @@ function generatedMusic(db, { cloud, enabled, now, cacheDir,
                     artist: label(item.grandparentTitle), art }];
             });
         },
-        async open(bound, track, signal) {
-            const { plex, grant, machine, token } = await authorized(bound);
-            const load = () => plex.get(track.path, { responseType: 'stream', decompress: false, signal });
-            if (!cache) return load();
-            return cache.open([bound.id, grant, bound.profile, machine, token, track.path, track.bytes,
-                track.duration, track.updatedAt], track.bytes, load, signal);
-        },
+        open: (bound, track, signal) => soundtrack(bound, track, signal, false),
+        prefetch: (bound, track, signal) => cache && soundtrack(bound, track, signal, true),
         async artwork(bound, track, signal) {
             if (!artPath(track.art)) return null;
             const { plex } = await authorized(bound);

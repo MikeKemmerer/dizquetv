@@ -126,21 +126,57 @@ class GeneratedChannels {
 
     async audio(job) {
         const bound = job.definition.music;
-        while (!job.stopped) {
+        const artwork = job.definition.type === 'music' && job.definition.visual === 'artwork';
+        const readCycle = async () => {
             let tracks;
             try { tracks = await this.music.tracks(bound, job.abort.signal); } catch { tracks = []; }
-            const cycle = job.definition.playbackOrder === 'shuffle'
-                ? this.shuffle(tracks.slice()) : tracks;
+            return job.definition.playbackOrder === 'shuffle' ? this.shuffle(tracks.slice()) : tracks;
+        };
+        let nextCycle = readCycle(), upcoming, warming = false;
+        while (!job.stopped) {
+            const cycle = await nextCycle;
             let played = false;
-            for (const track of cycle) {
+            for (const [index, track] of cycle.entries()) {
                 if (job.stopped) return;
                 job.track = track;
-                if (await this.decode(job, track)) played = true;
+                job.preparedArt = upcoming?.track === track ? upcoming.art : null;
+                const next = index + 1 < cycle.length ? Promise.resolve(cycle[index + 1]) :
+                    (nextCycle = readCycle()).then(tracks => tracks[0]);
+                const download = new AbortController();
+                const signal = AbortSignal.any([job.abort.signal, download.signal]);
+                const prepared = {};
+                upcoming = prepared;
+                next.then(async nextTrack => {
+                    if (!nextTrack || job.stopped || signal.aborted || warming) return;
+                    warming = true;
+                    prepared.track = nextTrack;
+                    const sameTrack = track.path && track.path === nextTrack.path &&
+                        track.bytes === nextTrack.bytes && track.updatedAt === nextTrack.updatedAt &&
+                        track.duration === nextTrack.duration;
+                    try {
+                        await Promise.allSettled([
+                            artwork && this.loadArt(job, nextTrack, signal).then(buffer => {
+                                if (!signal.aborted) prepared.art = buffer;
+                            }),
+                            !sameTrack && this.music.prefetch?.(bound, nextTrack, signal),
+                        ]);
+                    } finally {
+                        warming = false;
+                    }
+                }).catch(() => {});
+                try {
+                    if (await this.decode(job, track)) played = true;
+                } finally {
+                    // A canceled speculative lookup must not hold up the next decoder.
+                    download.abort();
+                }
             }
             if (!played && !job.stopped) {
                 job.track = null;
+                job.preparedArt = null;
                 await this.decode(job);
             }
+            if (!cycle.length && !job.stopped) nextCycle = readCycle();
         }
     }
 
@@ -225,14 +261,12 @@ class GeneratedChannels {
         }
     }
 
-    async updateArt(job) {
-        const track = job.track;
-        if (job.artFor === track || job.stopped) return;
-        const signal = AbortSignal.any([job.abort.signal, AbortSignal.timeout(6000)]);
+    async loadArt(job, track, owner = job.abort.signal) {
+        const signal = AbortSignal.any([owner, AbortSignal.timeout(6000)]);
         let art;
         try {
             const input = track && await this.music.artwork(job.definition.music, track, signal);
-            if (input?.byteLength) {
+            if (input?.byteLength && !signal.aborted) {
                 art = await new Promise(resolve => {
                     const proc = this.launch(this.binary(), ['-hide_banner', '-loglevel', 'error', '-nostdin',
                         '-protocol_whitelist', 'pipe', '-max_pixels', '16000000', '-i', 'pipe:0', '-vf',
@@ -253,7 +287,21 @@ class GeneratedChannels {
                 });
             }
         } catch { /* Missing or revoked artwork uses a neutral image. */ }
-        if (job.stopped) return;
+        return art;
+    }
+
+    async updateArt(job) {
+        const track = job.track;
+        if (job.artFor === track || job.stopped) return;
+        let art;
+        try {
+            const prepared = job.preparedArt;
+            if (prepared) {
+                await this.music.check(job.definition.music);
+                art = prepared;
+            } else art = await this.loadArt(job, track);
+        } catch { /* Missing or revoked artwork uses a neutral image. */ }
+        if (job.stopped || job.track !== track) return;
         await fs.writeFile(path.join(job.dir, 'album.tmp'), art || DEFAULT_ART);
         await fs.rename(path.join(job.dir, 'album.tmp'), path.join(job.dir, 'album.ppm'));
         job.artFor = track;

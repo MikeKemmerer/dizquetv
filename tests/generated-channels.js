@@ -10,11 +10,14 @@ const { router } = require('../src/video');
 const { browserTv } = require('../src/services/browser-tv');
 const { GeneratedChannels, configureGenerated, weatherBoard, weatherstarSource } = require('../src/services/generated-channel');
 const { generatedMusic } = require('../src/services/generated-music');
+const { plexMusic } = require('../src/services/filler-generator-api');
 const { generatedMusicCache } = require('../src/services/generated-music-cache');
 const { guideCells, guideBoard, guideDisplay, guideWindow } = require('../src/services/generated-guide');
 const TVGuideService = require('../src/services/tv-guide-service');
 
 async function run() {
+    await slowSoundtrackDownload();
+    await soundtrackLookahead();
     const now = new Date(2026, 0, 1, 18, 15).getTime();
     const window = guideWindow(now, 0);
     const minute = 60000;
@@ -131,7 +134,7 @@ async function run() {
         const playback = new GeneratedChannels({
             music: { tracks: async bound => {
                 assert.equal(bound, music);
-                assert(++cycles <= 2);
+                cycles++;
                 return playlist;
             } },
             shuffle: tracks => {
@@ -344,6 +347,98 @@ async function readAudio(input) {
     return Buffer.concat(chunks).toString();
 }
 
+async function slowSoundtrackDownload() {
+    const app = http.createServer((req, res) => {
+        assert.equal(req.headers['x-plex-token'], 'synthetic-token');
+        res.write('start');
+        const timer = setTimeout(() => res.end('finish'), 200);
+        res.once('close', () => clearTimeout(timer));
+    });
+    await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+    try {
+        const grant = { accessToken: 'synthetic-token', _sourceAccessId: 'grant',
+            uri: `http://127.0.0.1:${app.address().port}` };
+        const db = { getSourceConnection: () => grant };
+        const deadlines = [];
+        const music = generatedMusic(db, { serverClient(id, token, deadline) {
+            deadlines.push(deadline);
+            return plexMusic(db, id, deadline === undefined ? 80 : 2000, token);
+        } });
+        const bound = { id: 'synthetic', access: 'grant' };
+        const track = { path: '/library/parts/7/file', bytes: 11, duration: 180000 };
+        assert.equal(await readAudio(music.open(bound, track, AbortSignal.timeout(2000))), 'startfinish');
+        assert.deepEqual(deadlines, [200000], 'The download must have a bounded deadline based on the track length');
+
+        const cancel = new AbortController();
+        const stream = await music.open(bound, track, cancel.signal);
+        const body = readAudio(stream);
+        cancel.abort();
+        await assert.rejects(body);
+    } finally {
+        app.closeAllConnections();
+        await new Promise(resolve => app.close(resolve));
+    }
+}
+
+async function soundtrackLookahead() {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dizquetv-art-lookahead-'));
+    const tracks = ['one', 'two', 'three'].map(path => ({ path }));
+    const requested = [], artRequests = [];
+    let fetched, albums, release, deadline, cancelled = false;
+    const ready = new Promise(resolve => { fetched = resolve; });
+    const artReady = new Promise(resolve => { albums = resolve; });
+    const stalled = new Promise(resolve => { release = resolve; });
+    const artwork = track => Buffer.from(`synthetic art: ${track.path}`);
+    const generated = new GeneratedChannels({ music: {
+        tracks: async () => tracks,
+        check() {},
+        async prefetch(_bound, track, signal) {
+            requested.push(track.path);
+            if (track === tracks[1]) fetched();
+            else {
+                signal.addEventListener('abort', () => { cancelled = true; }, { once: true });
+                await stalled;
+            }
+        },
+    } });
+    const job = { dir, abort: new AbortController(), definition: { type: 'music', visual: 'artwork', music: {} } };
+    generated.loadArt = async (_job, track) => {
+        artRequests.push(track.path);
+        if (track === tracks[1]) albums();
+        return artwork(track);
+    };
+    generated.decode = async (_job, track) => {
+        if (track === tracks[0]) {
+            await Promise.all([ready, artReady]);
+            assert.deepEqual(requested, ['two'], 'Only the next song should be fetched while the current one plays');
+            await generated.updateArt(job);
+            assert.deepEqual(await fs.readFile(path.join(dir, 'album.ppm')), artwork(track));
+        } else if (track === tracks[1]) {
+            await generated.updateArt(job);
+            assert.deepEqual(await fs.readFile(path.join(dir, 'album.ppm')), artwork(track));
+            assert.equal(artRequests.filter(path => path === 'two').length, 1, 'The same cover was fetched again at the handoff');
+        } else {
+            assert.equal(track, tracks[2]);
+            assert.equal(cancelled, true, 'An unfinished lookahead must be canceled at the song boundary');
+            await generated.updateArt(job);
+            assert.deepEqual(await fs.readFile(path.join(dir, 'album.ppm')), artwork(track));
+            job.stopped = true;
+        }
+        return true;
+    };
+    try {
+        await Promise.race([generated.audio(job), new Promise((_, reject) => {
+            deadline = setTimeout(() => reject(new Error('Playback waited for speculative cleanup')), 2000);
+        })]);
+    } finally {
+        clearTimeout(deadline);
+        job.stopped = true;
+        release();
+        await fs.rm(dir, { recursive: true, force: true });
+    }
+    assert.deepEqual(requested, ['two', 'three']);
+}
+
 async function cachePlayback(dir) {
     let now = Date.now(), downloads = 0;
     const newCache = () => generatedMusicCache(dir, { maxBytes: 8, maxAge: 10000, now: () => now });
@@ -428,7 +523,10 @@ async function homePlaylists(cacheDir) {
     assert.deepEqual(bound, { id: 'home', access: 'grant-1', playlist: '7', profile: '2', machine: 'machine-id' });
     assert.deepEqual(calls.slice(1).map(([, token]) => token), [undefined, 'third-token', 'second-token']);
     const [track] = await music.tracks(bound);
+    await music.prefetch(bound, track, AbortSignal.timeout(2000));
+    const prefetched = calls.length;
     assert.equal(await readAudio(music.open(bound, track)), 'A'.repeat(100));
+    assert.equal(calls.length, prefetched, 'Lookahead must populate the playback cache before the song opens');
     assert.deepEqual(calls.at(-1), ['/library/parts/7/file', 'second-token']);
     const beforeHit = calls.length;
     assert.equal(await readAudio(music.open(bound, track)), 'A'.repeat(100));
