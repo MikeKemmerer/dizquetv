@@ -8,13 +8,23 @@ const path = require('node:path');
 const express = require('express');
 const { router } = require('../src/video');
 const { browserTv } = require('../src/services/browser-tv');
+const { musicFields } = require('../src/services/generated-music-display');
 const { GeneratedChannels, configureGenerated, weatherBoard, weatherstarSource } = require('../src/services/generated-channel');
 const { generatedMusic } = require('../src/services/generated-music');
+const { plexMusic } = require('../src/services/filler-generator-api');
 const { generatedMusicCache } = require('../src/services/generated-music-cache');
 const { guideCells, guideBoard, guideDisplay, guideWindow } = require('../src/services/generated-guide');
 const TVGuideService = require('../src/services/tv-guide-service');
 
 async function run() {
+    assert.deepEqual(musicFields({ title: "L'été: 100%", artist: 'The Quartet', album: 'Night Sessions',
+        year: 1985, duration: 183000 }, 65001, true),
+    { song: "L'été: 100%", artist: 'The Quartet', album: 'Night Sessions \u00b7 1985', time: '1:05 / 3:03' });
+    assert.equal(musicFields({ title: 'W'.repeat(100), duration: 2000 }, 2500, true).time, '0:02 / 0:02');
+    assert.match(musicFields({ title: 'W'.repeat(100) }, 0, true).song, /^[W]+\n[W]+\u2026$/);
+    assert.equal(musicFields(null, 0, true).album, '');
+    await slowSoundtrackDownload();
+    await soundtrackLookahead();
     const now = new Date(2026, 0, 1, 18, 15).getTime();
     const window = guideWindow(now, 0);
     const minute = 60000;
@@ -131,7 +141,7 @@ async function run() {
         const playback = new GeneratedChannels({
             music: { tracks: async bound => {
                 assert.equal(bound, music);
-                assert(++cycles <= 2);
+                cycles++;
                 return playlist;
             } },
             shuffle: tracks => {
@@ -190,6 +200,10 @@ async function run() {
             tracks: async bound => {
                 if (bound.unavailable) throw new Error('Synthetic grant unavailable');
                 const playable = { bytes: audio.length, duration: 2000, title: 'Synthetic tone', artist: 'Fixture' };
+                if (bound.covers) return [
+                    { ...playable, title: 'I', album: 'Night Sessions', year: 1985 },
+                    { ...playable, title: 'Westbound at Midnight', album: 'After Hours', year: 1987, later: true },
+                ];
                 return bound.skipBroken ? [playable, { ...playable, broken: true }, { ...playable, later: true }] : [playable];
             },
             open: async (bound, track, signal) => {
@@ -201,7 +215,8 @@ async function run() {
                 }, signal);
             },
             check() {},
-            artwork: async () => Buffer.concat([Buffer.from('P6\n8 8\n255\n'), Buffer.alloc(8 * 8 * 3, 150)]),
+            artwork: async (_bound, track) => Buffer.concat([Buffer.from('P6\n8 8\n255\n'),
+                Buffer.alloc(8 * 8 * 3, Buffer.from(track.later ? [20, 200, 30] : [220, 30, 20]))]),
         },
         launch(command, args, options) {
             if (args.includes('libx264')) encoders++;
@@ -210,7 +225,7 @@ async function run() {
         },
     });
     const configs = [null, { type: 'guide', music: { skipBroken: true } }, { type: 'weather', locations, music: { skipBroken: true } },
-        { type: 'music', visual: 'waveform', music: {} }, { type: 'music', visual: 'artwork', music: {} },
+        { type: 'music', visual: 'waveform', music: {} }, { type: 'music', visual: 'artwork', music: { covers: true } },
         ...Array.from({ length: 3 }, () => ({ type: 'weatherstar', zip: '02108' })),
         { type: 'weatherstar', zip: '02108', music: {} }, { type: 'weatherstar', zip: '63101', music: { unavailable: true } },
         { type: 'music', visual: 'black', music: { delayed: true } }];
@@ -275,7 +290,7 @@ async function run() {
         for (let i = 0; generated.active.size && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 20));
         assert.equal(generated.active.size, 0, 'Encoders were left running after their last client disconnected');
         const decoded = tracks;
-        await Promise.all([watch(3), watch(4)]);
+        await Promise.all([watch(3, '/api/browser-tv'), watchMusicArtwork(binary, `${url}/video?channel=4`)]);
         assert(tracks >= decoded + 4, 'Playback never continued into the next audio track');
         for (let i = 0; generated.active.size && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 20));
         assert.equal(generated.active.size, 0);
@@ -335,13 +350,182 @@ async function run() {
             await fs.rm(streamCacheDir, { recursive: true, force: true });
         } finally { clearTimeout(deadline); }
     }
-    console.log('Generated guide, weather and WeatherStar decoded through external and Browser TV routes; shared playback drained.');
+    console.log('Generated music, guide, weather and WeatherStar decoded; shared playback drained.');
+}
+
+async function watchMusicArtwork(binary, url) {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dizquetv-display-test-'));
+    try {
+        await new Promise((resolve, reject) => {
+            const decoder = spawn(binary, ['-hide_banner', '-loglevel', 'error', '-i', url,
+                '-map', '0:v', '-t', '5', '-vf', 'fps=10,scale=256:144', '-pix_fmt', 'rgb24',
+                '-threads:v', '1', '-f', 'rawvideo', 'frames.rgb',
+                '-map', '0:a', '-t', '5', '-ar', '48000', '-ac', '1', '-f', 's16le', 'samples.pcm'],
+            { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'], signal: AbortSignal.timeout(25000) });
+            let error = '';
+            decoder.stderr.on('data', chunk => { error = (error + chunk).slice(-2000); });
+            decoder.once('error', reject);
+            decoder.once('close', code => code === 0 ? resolve() : reject(new Error(error)));
+        });
+        const [frames, pcm] = await Promise.all(['frames.rgb', 'samples.pcm'].map(file => fs.readFile(path.join(dir, file))));
+        assert(frames.length >= 50 * 256 * 144 * 3 && pcm.length >= 5 * 96000, 'Capture ended before the complete sample');
+        const samples = [];
+        for (let frame = 0; frame < 50; frame++) {
+            const pixel = (x, y) => frames.subarray((frame * 256 * 144 + y * 256 + x) * 3).subarray(0, 3);
+            const [red, green] = pixel(60, 75);
+            const cover = red - green > 100 ? 400 : green - red > 100 ? 750 : 0;
+            let titleInk = 0, titleLeft = 256;
+            for (let y = 41; y < 64; y++) {
+                for (let x = 106; x < 230; x++) {
+                    if (pixel(x, y).every(value => value > 150)) {
+                        titleInk++;
+                        titleLeft = Math.min(titleLeft, x);
+                    }
+                }
+            }
+            const left = Array.from({ length: 60 }, (_, x) => x).find(x => {
+                const [r, g] = pixel(x, 75);
+                return cover === 400 && r - g > 100;
+            });
+            const tone = [400, 750].find(hz => toneLevel(pcm.subarray(frame * 9600, (frame + 1) * 9600), hz, 4800) > 100);
+            samples.push({ cover, tone, titleInk, titleLeft, left });
+        }
+        const first = samples.findIndex(sample => sample.tone === 400);
+        const second = samples.findIndex(sample => sample.tone === 750);
+        const red = samples.findIndex(sample => sample.cover === 400);
+        const green = samples.findIndex(sample => sample.cover === 750);
+        assert(first >= 0 && second > first && red >= 0 && green > red,
+            `Both covers and both songs must decode: ${red}/${first}, ${green}/${second}`);
+        assert(red <= first + 3 && Math.abs(green - second) <= 4,
+            `Art and audio drifted at a track boundary: ${red}/${first}, ${green}/${second}; ` +
+            samples.map(s => s.cover === 400 ? 'R' : s.cover === 750 ? 'G' : '.').join(''));
+        assert(samples.filter(s => s.cover === 400).every(s => s.titleInk < 30) &&
+            samples.filter(s => s.cover === 750).every(s => s.titleInk > 80),
+        'Encoded frames must never pair one song title with another song cover');
+        assert(new Set(samples.filter(s => s.cover === 400).map(s => s.left)).size > 1,
+            'The cover must move while the same song plays');
+        assert(new Set(samples.filter(s => s.cover === 400 && s.titleInk).map(s => s.titleLeft)).size > 1,
+            'The track text must move along with the cover');
+    } finally { await fs.rm(dir, { recursive: true, force: true }); }
 }
 
 async function readAudio(input) {
     const chunks = [];
     for await (const chunk of await input) chunks.push(chunk);
     return Buffer.concat(chunks).toString();
+}
+
+async function slowSoundtrackDownload() {
+    const start = 'a'.repeat(1024 * 1024);
+    const finish = 'b'.repeat(32768);
+    const app = http.createServer((req, res) => {
+        assert.equal(req.headers['x-plex-token'], 'synthetic-token');
+        res.write(start);
+        const timer = setTimeout(() => res.end(req.url.endsWith('/oversized') ? finish.repeat(4) : finish), 200);
+        res.once('close', () => clearTimeout(timer));
+    });
+    await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+    try {
+        const grant = { accessToken: 'synthetic-token', _sourceAccessId: 'grant',
+            uri: `http://127.0.0.1:${app.address().port}` };
+        const db = { getSourceConnection: () => grant };
+        const deadlines = [];
+        const music = generatedMusic(db, { serverClient(id, token, deadline) {
+            deadlines.push(deadline);
+            return plexMusic(db, id, deadline === undefined ? 80 : 2000, token);
+        } });
+        const bound = { id: 'synthetic', access: 'grant' };
+        const track = { path: '/library/parts/7/file', bytes: start.length + finish.length, duration: 180000 };
+        assert.ok(await readAudio(music.open(bound, track, AbortSignal.timeout(2000))) === start + finish,
+            'The full soundtrack must arrive past the metadata client size limit');
+        assert.deepEqual(deadlines, [200000], 'The download must have a bounded deadline based on the track length');
+
+        await assert.rejects(readAudio(music.open(bound, { ...track, path: '/library/parts/7/oversized' })),
+            { code: 'ERR_BAD_RESPONSE' });
+        const cancel = new AbortController();
+        const stream = await music.open(bound, track, cancel.signal);
+        const body = readAudio(stream);
+        cancel.abort();
+        await assert.rejects(body);
+    } finally {
+        app.closeAllConnections();
+        await new Promise(resolve => app.close(resolve));
+    }
+}
+
+async function soundtrackLookahead() {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dizquetv-art-lookahead-'));
+    const tracks = ['one', 'two', 'three'].map(path => ({ path }));
+    const requested = [], artRequests = [];
+    let fetched, albums, release, deadline, cancelled = false, renderedLateCover = false;
+    const ready = new Promise(resolve => { fetched = resolve; });
+    const artReady = new Promise(resolve => { albums = resolve; });
+    const stalled = new Promise(resolve => { release = resolve; });
+    const artwork = track => Buffer.from(`synthetic art: ${track.path}`);
+    const plate = (track, input) => Buffer.from(`${track.path} / ${input ? artwork(track) : 'no cover'}`);
+    const generated = new GeneratedChannels({ music: {
+        tracks: async () => tracks,
+        check() {},
+        async artwork(_bound, track) {
+            artRequests.push(track.path);
+            if (track === tracks[2]) await stalled;
+            return artwork(track);
+        },
+        async prefetch(_bound, track, signal) {
+            requested.push(track.path);
+            if (track === tracks[1]) fetched();
+            else {
+                signal.addEventListener('abort', () => { cancelled = true; }, { once: true });
+                await stalled;
+            }
+        },
+    } });
+    const job = { dir, abort: new AbortController(), definition: { type: 'music', visual: 'artwork', music: {} } };
+    generated.renderArtwork = async (_job, track, input) => {
+        if (track === tracks[1] && input) albums();
+        if (track === tracks[2] && input) renderedLateCover = true;
+        return plate(track, input);
+    };
+    generated.decode = async (_job, track, pictureReady) => {
+        assert(artRequests.includes(track.path), 'Cover retrieval must begin by audio open');
+        await pictureReady;
+        assert.equal(job.playedBytes, 0, 'Elapsed time must reset when the song changes');
+        job.playedBytes = 192000;
+        if (track === tracks[0]) {
+            await Promise.all([ready, artReady]);
+            assert.deepEqual(requested, ['two'], 'Only the next song should be fetched while the current one plays');
+            await new Promise(resolve => setImmediate(resolve));
+            await job.artWrite;
+            assert.deepEqual(await fs.readFile(path.join(dir, 'album.ppm')), plate(track, true));
+        } else if (track === tracks[1]) {
+            assert.deepEqual(await fs.readFile(path.join(dir, 'album.ppm')), plate(track, true),
+                'The prepared cover and track details must already be published when decoding starts');
+            assert.equal(artRequests.filter(path => path === 'two').length, 1, 'The same cover was fetched again at the handoff');
+        } else {
+            assert.equal(track, tracks[2]);
+            assert.equal(cancelled, true, 'An unfinished lookahead must be canceled at the song boundary');
+            assert.deepEqual(await fs.readFile(path.join(dir, 'album.ppm')), plate(track, false),
+                'Late artwork must not leave the previous cover beside the new track');
+            job.stopped = true;
+        }
+        return true;
+    };
+    try {
+        await Promise.race([generated.audio(job), new Promise((_, reject) => {
+            deadline = setTimeout(() => reject(new Error('Playback waited for speculative cleanup')), 2000);
+        })]);
+    } finally {
+        clearTimeout(deadline);
+        job.stopped = true;
+        job.abort.abort();
+        release();
+        await Promise.allSettled(job.artworkPending || []);
+        await job.artWrite;
+        await new Promise(resolve => setImmediate(resolve));
+        await fs.rm(dir, { recursive: true, force: true });
+    }
+    assert.deepEqual(requested, ['two', 'three']);
+    assert.equal(renderedLateCover, false, 'A canceled lookup must not render a late cover');
 }
 
 async function cachePlayback(dir) {
@@ -428,7 +612,10 @@ async function homePlaylists(cacheDir) {
     assert.deepEqual(bound, { id: 'home', access: 'grant-1', playlist: '7', profile: '2', machine: 'machine-id' });
     assert.deepEqual(calls.slice(1).map(([, token]) => token), [undefined, 'third-token', 'second-token']);
     const [track] = await music.tracks(bound);
+    await music.prefetch(bound, track, AbortSignal.timeout(2000));
+    const prefetched = calls.length;
     assert.equal(await readAudio(music.open(bound, track)), 'A'.repeat(100));
+    assert.equal(calls.length, prefetched, 'Lookahead must populate the playback cache before the song opens');
     assert.deepEqual(calls.at(-1), ['/library/parts/7/file', 'second-token']);
     const beforeHit = calls.length;
     assert.equal(await readAudio(music.open(bound, track)), 'A'.repeat(100));
@@ -451,14 +638,14 @@ async function homePlaylists(cacheDir) {
     await assert.rejects(music.open(bound, track), /no longer authorized/);
 }
 
-function toneLevel(pcm, frequency = 400) {
+function toneLevel(pcm, frequency = 400, samples = 48000) {
     let sine = 0, cosine = 0;
-    for (let i = 0; i < 48000; i++) {
+    for (let i = 0; i < Math.min(samples, pcm.length / 2); i++) {
         const value = pcm.readInt16LE(i * 2), angle = i * 2 * Math.PI * frequency / 48000;
         sine += value * Math.sin(angle);
         cosine += value * Math.cos(angle);
     }
-    return Math.hypot(sine, cosine) / 24000;
+    return Math.hypot(sine, cosine) * 2 / samples;
 }
 
 async function createBridgeFiles(binary) {

@@ -93,28 +93,41 @@ function generatedMusicCache(dir, { maxBytes = 512 * 1024 * 1024, maxEntries = 5
         }
     }
 
+    async function open(identity, size, load, signal, warm = false) {
+        const key = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+        if (size > maxBytes || !maxEntries) return warm ? null : load();
+        ready ??= initialize().then(() => true, () => false);
+        if (!await ready) return warm ? null : load();
+        signal?.throwIfAborted();
+        const entry = entries.get(key);
+        if (entry?.size === size && now() - entry.saved < maxAge) {
+            try {
+                const input = await fs.open(file(key), 'r');
+                entry.used = now();
+                if (warm) { await input.close(); return null; }
+                return input.createReadStream({ signal });
+            } catch { entry.saved = -Infinity; }
+        }
+        if (warm && pending.has(key)) return null;
+        const input = await load();
+        if (signal?.aborted) { input.destroy(); signal.throwIfAborted(); }
+        const stream = Readable.from(copy(input, key, size, signal), { objectMode: false, signal });
+        input.once('error', error => stream.destroy(error));
+        if (signal) addAbortSignal(signal, input);
+        stream.once('close', () => input.destroy());
+        return stream;
+    }
+
     return {
-        async open(identity, size, load, signal) {
-            const key = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
-            if (size > maxBytes || !maxEntries) return load();
-            ready ??= initialize().then(() => true, () => false);
-            if (!await ready) return load();
-            signal?.throwIfAborted();
-            const entry = entries.get(key);
-            if (entry?.size === size && now() - entry.saved < maxAge) {
-                try {
-                    const input = await fs.open(file(key), 'r');
-                    entry.used = now();
-                    return input.createReadStream({ signal });
-                } catch { entry.saved = -Infinity; }
+        open,
+        async prefetch(identity, size, load, signal) {
+            const input = await open(identity, size, load, signal, true);
+            if (!input) return;
+            let bytes = 0;
+            for await (const chunk of input) {
+                bytes += chunk.length;
+                if (bytes > size) break;
             }
-            const input = await load();
-            if (signal?.aborted) { input.destroy(); signal.throwIfAborted(); }
-            const stream = Readable.from(copy(input, key, size, signal), { objectMode: false, signal });
-            input.once('error', error => stream.destroy(error));
-            if (signal) addAbortSignal(signal, input);
-            stream.once('close', () => input.destroy());
-            return stream;
         },
     };
 }
