@@ -348,10 +348,12 @@ async function readAudio(input) {
 }
 
 async function slowSoundtrackDownload() {
+    const start = 'a'.repeat(1024 * 1024);
+    const finish = 'b'.repeat(32768);
     const app = http.createServer((req, res) => {
         assert.equal(req.headers['x-plex-token'], 'synthetic-token');
-        res.write('start');
-        const timer = setTimeout(() => res.end('finish'), 200);
+        res.write(start);
+        const timer = setTimeout(() => res.end(req.url.endsWith('/oversized') ? finish.repeat(4) : finish), 200);
         res.once('close', () => clearTimeout(timer));
     });
     await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
@@ -365,10 +367,13 @@ async function slowSoundtrackDownload() {
             return plexMusic(db, id, deadline === undefined ? 80 : 2000, token);
         } });
         const bound = { id: 'synthetic', access: 'grant' };
-        const track = { path: '/library/parts/7/file', bytes: 11, duration: 180000 };
-        assert.equal(await readAudio(music.open(bound, track, AbortSignal.timeout(2000))), 'startfinish');
+        const track = { path: '/library/parts/7/file', bytes: start.length + finish.length, duration: 180000 };
+        assert.ok(await readAudio(music.open(bound, track, AbortSignal.timeout(2000))) === start + finish,
+            'The full soundtrack must arrive past the metadata client size limit');
         assert.deepEqual(deadlines, [200000], 'The download must have a bounded deadline based on the track length');
 
+        await assert.rejects(readAudio(music.open(bound, { ...track, path: '/library/parts/7/oversized' })),
+            { code: 'ERR_BAD_RESPONSE' });
         const cancel = new AbortController();
         const stream = await music.open(bound, track, cancel.signal);
         const body = readAudio(stream);

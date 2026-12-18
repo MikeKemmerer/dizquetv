@@ -41,7 +41,10 @@ function generatedMusic(db, { cloud, enabled, now, cacheDir,
     async function soundtrack(bound, track, signal, warm) {
         // FFmpeg can backpressure a cold download for the entire playing track.
         const { plex, grant, machine, token } = await authorized(bound, track.duration + 20000);
-        const load = () => plex.get(track.path, { responseType: 'stream', decompress: false, signal });
+        const load = () => plex.get(track.path, {
+            responseType: 'stream', decompress: false, signal,
+            maxContentLength: Math.min(track.bytes + 65536, 64 * 1024 * 1024),
+        });
         if (!cache) return load();
         return cache[warm ? 'prefetch' : 'open']([bound.id, grant, bound.profile, machine, token, track.path, track.bytes,
             track.duration, track.updatedAt], track.bytes, load, signal);
