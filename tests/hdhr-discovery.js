@@ -1,10 +1,15 @@
 const assert = require('assert');
 const fs = require('fs');
 const http = require('http');
+const net = require('node:net');
+const dgram = require('node:dgram');
+const { once } = require('node:events');
 const path = require('path');
 const vm = require('vm');
 const express = require('express');
 const HDHR = require('../src/hdhr');
+const { bridge, requestedType } = require('../tools/hdhr-bridge.cjs');
+const { crc32 } = require('node:zlib');
 
 const udn = 'uuid:2020-03-S3LA-BG3LIA:2';
 const mediaServer = 'urn:schemas-upnp-org:device:MediaServer:1';
@@ -16,6 +21,247 @@ function headers(message) {
         if (i !== -1) result[line.slice(0, i).toUpperCase()] = line.slice(i + 1).trim();
     }
     return result;
+}
+
+function controlRequest(key, value) {
+    const name = Buffer.from(key + '\0');
+    const body = Buffer.concat([Buffer.from([3, name.length]), name,
+        value === undefined ? Buffer.alloc(0) : Buffer.concat([Buffer.from([4, value.length + 1]), Buffer.from(value + '\0')])]);
+    const packet = Buffer.concat([Buffer.from([0, 4, 0, body.length]), body, Buffer.alloc(4)]);
+    packet.writeUInt32LE(crc32(packet.subarray(0, -4)), packet.length - 4);
+    return packet;
+}
+
+async function checkControl(control, requests) {
+    const socket = net.connect(control.address().port, '127.0.0.1');
+    socket.setTimeout(3000, () => socket.destroy(new Error('Control timeout')));
+    const replies = [];
+    try {
+        await once(socket, 'connect');
+        const payload = Buffer.concat(requests);
+        socket.write(payload.subarray(0, 3));
+        socket.end(payload.subarray(3));
+        const chunks = [];
+        for await (const chunk of socket) chunks.push(chunk);
+        const bytes = Buffer.concat(chunks);
+        for (let i = 0; i < bytes.length;) {
+            assert.strictEqual(bytes.readUInt16BE(i), 5);
+            const end = i + 4 + bytes.readUInt16BE(i + 2);
+            assert.strictEqual(bytes.readUInt32LE(end), crc32(bytes.subarray(i, end)));
+            replies.push(bytes.subarray(i + 4, end));
+            i = end + 4;
+        }
+        return replies;
+    } finally { socket.destroy(); }
+}
+
+async function virtualTuner() {
+    const request = Buffer.from('0002000a2d08000000010000000500000000', 'hex');
+    const checksum = () => request.writeUInt32LE(crc32(request.subarray(0, -4)), request.length - 4);
+    checksum();
+    assert.strictEqual(requestedType(request), 0x2d);
+    request[9] = 5;
+    checksum();
+    assert.strictEqual(requestedType(request), undefined, 'Storage requests must not find a tuner');
+    request[9] = 1;
+    assert.strictEqual(requestedType(request), undefined, 'Invalid CRC must be ignored');
+
+    let tunes = 0, reads = 0, finish, transport, rejectReplacement;
+    const additional = [];
+    const source = http.createServer((req, res) => {
+        assert.strictEqual(req.method, 'GET');
+        if (req.url === '/lineup.json') reads++;
+        if (req.url === '/lineup.json') return res.end(JSON.stringify([
+            { GuideNumber: '3', GuideName: 'Fixture <A>', URL: `http://${req.headers.host}/video?channel=3` },
+            { GuideNumber: '4', GuideName: 'Not a live channel', URL: `http://${req.headers.host}/setup` },
+            ...additional.map(n => ({ GuideNumber: n, GuideName: `Test ${n}`, URL: `http://${req.headers.host}/video?channel=${n}` })),
+        ]));
+        if (req.url === '/video?channel=7') {
+            res.once('finish', rejectReplacement);
+            return res.writeHead(503).end();
+        }
+        assert(['/video?channel=3', '/video?channel=6'].includes(req.url));
+        tunes++;
+        if (transport) {
+            res.write(transport.subarray(0, 413));
+            res.write(transport.subarray(413));
+        } else res.write('fixture stream');
+        finish = () => res.end();
+    });
+    await new Promise(resolve => source.listen(0, '127.0.0.1', resolve));
+    const service = bridge('127.0.0.1', source.address().port, 80, 2);
+    try {
+        await new Promise(resolve => service.server.listen(0, '127.0.0.1', resolve));
+        await new Promise(resolve => service.control.listen(0, '127.0.0.1', resolve));
+        checksum();
+        const discoveryClient = dgram.createSocket('udp4');
+        try {
+            service.udp.bind(0, '127.0.0.1');
+            await once(service.udp, 'listening');
+            discoveryClient.send(request, service.udp.address().port, '127.0.0.1');
+            const [answer] = await once(discoveryClient, 'message', { signal: AbortSignal.timeout(2000) });
+            assert.strictEqual(answer.readUInt16BE(), 3);
+            assert.strictEqual(answer.subarray(4, 10).toString('hex'), '010400000001',
+                'A combined tuner/storage query must still receive a single tuner type');
+        } finally { discoveryClient.close(); }
+        const url = `http://127.0.0.1:${service.server.address().port}`;
+        const control = (...requests) => checkControl(service.control, requests);
+        const [model, write, status, unknown, help] = await control(controlRequest('/sys/model'),
+            controlRequest('/sys/restart', 'self'), controlRequest('/tuner0/status'),
+            controlRequest('/tuner2/status'), controlRequest('help'));
+        assert(model.includes(Buffer.from('dizquetv_virtual_atsc\0')));
+        assert.strictEqual(write[0], 5);
+        assert(status.includes(Buffer.from('ch=none lock=none')));
+        assert.strictEqual(unknown[0], 5);
+        assert(help.includes(Buffer.from('/tuner0/status')));
+        const corrupt = controlRequest('/sys/version');
+        corrupt[corrupt.length - 1] ^= 1;
+        assert.deepStrictEqual(await control(corrupt), []);
+        const headers = { Origin: 'http://hdhomerun-app' };
+        for (const route of ['/discover.json', '/lineup.json']) {
+            const response = await fetch(url + route, { headers });
+            assert.strictEqual(response.headers.get('access-control-allow-origin'), headers.Origin);
+            const data = await response.json();
+            if (route === '/lineup.json') assert.deepStrictEqual(data, [
+                { GuideNumber: '3', GuideName: 'Fixture <A>', URL: 'http://127.0.0.1:5004/auto/v3' },
+            ]);
+        }
+        assert.strictEqual((await fetch(url + '/lineup.json', { headers: { Origin: 'https://example.com' } })).status, 403);
+        assert.strictEqual((await fetch(url + '/lineup.post?scan=start', { method: 'POST', headers })).status, 200);
+        assert.strictEqual(reads, 2, 'A virtual scan must refresh the lineup with a read only');
+        const [features, map, invalidMap, selected, info, other, missing, cleared] = await control(
+            controlRequest('/sys/features'), controlRequest('/tuner0/channelmap', 'us-cable'),
+            controlRequest('/tuner0/channelmap', 'us-bcast'), controlRequest('/tuner0/channel', 'qam256:3'),
+            controlRequest('/tuner0/streaminfo'), controlRequest('/tuner1/channel'),
+            controlRequest('/tuner0/vchannel', '4'), controlRequest('/tuner0/channel', 'none'));
+        assert(features.includes(Buffer.from('channelmap: us-cable\n')));
+        assert(map.includes(Buffer.from('us-cable\0')));
+        assert.strictEqual(invalidMap[0], 5);
+        assert(selected.includes(Buffer.from('qam256:3\0')));
+        assert(info.includes(Buffer.from('1: 3 Fixture <A>')));
+        assert(other.includes(Buffer.from('none\0')));
+        assert.strictEqual(missing[0], 5);
+        assert(cleared.includes(Buffer.from('none\0')));
+        const [gap, searching, noProgram, next, found] = await control(
+            controlRequest('/tuner0/channel', 'auto:4'), controlRequest('/tuner0/status'),
+            controlRequest('/tuner0/streaminfo'), controlRequest('/tuner0/channel', 'auto:3'),
+            controlRequest('/tuner0/status'));
+        assert(gap.includes(Buffer.from('auto:4\0')));
+        assert(searching.includes(Buffer.from('ch=auto:4 lock=none')));
+        assert(noProgram.includes(Buffer.from('none\n\0')));
+        assert(next.includes(Buffer.from('auto:3\0')));
+        assert(found.includes(Buffer.from('ch=auto:3 lock=qam256')));
+        assert.match(await (await fetch(url)).text(), /href="\/tuners.html"/);
+        assert.match(await (await fetch(url + '/lineup.html')).text(), /Fixture &lt;A&gt;/);
+        assert.match(await (await fetch(url + '/lineup.xml')).text(), /<GuideName>Fixture &lt;A&gt;<\/GuideName>/);
+        assert.match(await (await fetch(url + '/lineup.m3u')).text(), /channel-number="3".*\nhttp:\/\/127\.0\.0\.1:5004\/auto\/v3/);
+        const description = await (await fetch(url + '/dms/device.xml')).text();
+        assert.match(description, /urn:schemas-upnp-org:device:MediaServer:1/);
+        assert.match(description, /<controlURL>\/dms\/ContentDirectory<\/controlURL>/);
+        const type = 'urn:schemas-upnp-org:service:ContentDirectory:1';
+        const browse = (id, start) => fetch(url + '/dms/ContentDirectory', {
+            method: 'POST', headers: { 'Content-Type': 'text/xml', SOAPAction: `"${type}#Browse"` },
+            body: `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:Browse xmlns:u="${type}">
+                <ObjectID>${id}</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>*</Filter>
+                <StartingIndex>${start}</StartingIndex><RequestedCount>1</RequestedCount><SortCriteria/>
+                </u:Browse></s:Body></s:Envelope>`,
+        }).then(r => r.text());
+        assert.match(await browse('0', 0), /All channels/);
+        const page = await browse('channels', 0);
+        assert.match(page, /Fixture &amp;lt;A&amp;gt;/);
+        assert.match(page, /127.0.0.1:5004\/auto\/v3/);
+        assert.doesNotMatch(page, /Not a live channel/);
+        assert.match(await browse('channels', 1), /<NumberReturned>0<\/NumberReturned><TotalMatches>1/);
+        assert.match(await browse('missing', 0), /<errorCode>701/);
+        additional.push('1');
+        const [alias, actual, absent] = await control(controlRequest('/tuner0/channel', 'auto:101'),
+            controlRequest('/tuner0/vchannel'), controlRequest('/tuner0/vchannel', '101'));
+        assert(alias.includes(Buffer.from('auto:101\0')));
+        assert(actual.includes(Buffer.from('\x04\x021\0')));
+        assert.strictEqual(absent[0], 5);
+        assert.strictEqual((await fetch(url + '/auto/ch101', { method: 'HEAD' })).status, 200);
+        assert.strictEqual((await fetch(url + '/auto/v101', { method: 'HEAD' })).status, 404);
+        additional.push('101');
+        const [, original] = await control(controlRequest('/tuner0/channel', 'auto:101'), controlRequest('/tuner0/vchannel'));
+        assert(original.includes(Buffer.from('101\0')));
+        assert.strictEqual((await (await fetch(url + '/lineup_status.json', { headers })).json()).ScanInProgress, 0);
+        assert.strictEqual((await fetch(url + '/auto/v4')).status, 404);
+        assert.strictEqual((await fetch(url + '/api/version')).status, 404);
+        assert.strictEqual((await fetch(url + '/auto/v3', { method: 'HEAD' })).status, 200);
+        assert.strictEqual(tunes, 0);
+        const result = await fetch(url + '/auto/v3?ignored=1', { headers });
+        const [vchannel] = await control(controlRequest('/tuner0/vchannel'));
+        assert(vchannel.includes(Buffer.from('\x04\x023\0')));
+        assert.strictEqual((await (await fetch(url + '/status.json')).json())[0].VctNumber, '3');
+        assert.strictEqual((await fetch(url + '/tuner0/v3')).status, 503);
+        assert.strictEqual((await fetch(url + '/tuner2/v3')).status, 404);
+        const firstFinish = finish;
+        const second = await fetch(url + '/tuner1/ch3-1');
+        assert.strictEqual((await fetch(url + '/auto/v3')).status, 503);
+        const [refused, busy] = await control(controlRequest('/tuner1/channel', 'none'), controlRequest('/tuner1/status'));
+        assert.strictEqual(refused[0], 5);
+        assert(busy.includes(Buffer.from('ch=auto:3')));
+        firstFinish();
+        finish();
+        assert.strictEqual(await result.text(), 'fixture stream');
+        assert.strictEqual(await second.text(), 'fixture stream');
+        assert.deepStrictEqual(await (await fetch(url + '/status.json')).json(), [{ Resource: 'tuner0' }, { Resource: 'tuner1' }]);
+        assert.strictEqual(tunes, 2);
+        assert.strictEqual((await fetch(url + '/auto/v3?duration=-1')).status, 400);
+        const finite = await fetch(url + '/auto/v3?duration=1', { signal: AbortSignal.timeout(4000) });
+        assert.strictEqual(finite.headers.get('transfer-encoding'), 'chunked');
+        assert.strictEqual(await finite.text(), 'fixture stream');
+        const receiver = dgram.createSocket('udp4');
+        try {
+            receiver.bind(0, '127.0.0.1');
+            await once(receiver, 'listening');
+            const port = receiver.address().port;
+            const [selection, foreign, privileged] = await control(controlRequest('/tuner0/channel', 'auto:3'),
+                controlRequest('/tuner0/target', `udp://127.0.0.2:${port}`), controlRequest('/tuner0/target', 'udp://127.0.0.1:53'));
+            assert(selection.includes(Buffer.from('auto:3\0')));
+            assert.strictEqual(foreign[0], 5);
+            assert.strictEqual(privileged[0], 5);
+            transport = Buffer.alloc(7 * 188, 0);
+            for (let offset = 0; offset < transport.length; offset += 188) transport[offset] = 0x47;
+            additional.push('6', '7');
+            for (const protocol of ['rtp', 'udp']) {
+                const message = once(receiver, 'message', { signal: AbortSignal.timeout(3000) });
+                const dest = `${protocol}://127.0.0.1:${port}`;
+                const [target] = await control(controlRequest('/tuner0/target', dest));
+                assert(target.includes(Buffer.from(dest)));
+                const [packet, peer] = await message;
+                if (protocol === 'rtp') assert.strictEqual(packet.readUInt16BE(0), 0x8021);
+                assert.deepStrictEqual(packet.subarray(protocol === 'rtp' ? 12 : 0), transport);
+                if (protocol === 'rtp') {
+                    const oldFinish = finish;
+                    const retune = once(receiver, 'message', { signal: AbortSignal.timeout(3000) });
+                    transport[1] = 6;
+                    await control(controlRequest('/tuner0/channel', 'auto:6'));
+                    const [newPacket, newPeer] = await retune;
+                    assert.strictEqual(peer.port, newPeer.port);
+                    assert.strictEqual(newPacket.readUInt32BE(8), packet.readUInt32BE(8));
+                    assert.strictEqual(newPacket.readUInt16BE(2), (packet.readUInt16BE(2) + 1) & 0xffff);
+                    assert.deepStrictEqual(newPacket.subarray(12), transport);
+                    assert.notStrictEqual(oldFinish, finish);
+                    const [invalid] = await control(controlRequest('/tuner0/vchannel', '4'));
+                    assert.strictEqual(invalid[0], 5);
+                    const rejected = new Promise(resolve => { rejectReplacement = resolve; });
+                    await control(controlRequest('/tuner0/channel', 'auto:7'));
+                    await Promise.race([rejected, new Promise((_, reject) =>
+                        setTimeout(() => reject(new Error('Missing replacement tune')), 3000).unref())]);
+                    assert.strictEqual((await (await fetch(url + '/status.json')).json())[0].VctNumber, '6');
+                    const [stillPlaying] = await control(controlRequest('/tuner0/status'));
+                    assert(stillPlaying.includes(Buffer.from('ch=auto:6 lock=qam256')));
+                }
+                const [released] = await control(controlRequest('/tuner0/target', 'none'));
+                assert(released.includes(Buffer.from('none\0')));
+            }
+        } finally { receiver.close(); }
+    } finally {
+        await service.stop();
+        source.close();
+        source.closeAllConnections();
+    }
 }
 
 async function discovery() {
@@ -332,6 +578,7 @@ async function sourceLifecycle() {
 
 (async () => {
     await discovery();
+    await virtualTuner();
     await lifecycle();
     await sourceLifecycle();
     console.log('HDHR discovery compatibility and application source lifecycle tests passed');

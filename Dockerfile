@@ -27,5 +27,6 @@ COPY --from=build /home/node/app/resources ./resources
 COPY --from=build /home/node/app/locales ./locales
 COPY --from=build /home/node/app/web/public ./web/public
 COPY --from=build /home/node/app/LICENSE ./LICENSE
+COPY tools/hdhr-bridge.cjs tools/hdhr-media-server.cjs tools/weatherstar-capture.cjs ./tools/
 ENTRYPOINT [ "/usr/local/bin/node", "index.js" ]
 RUN ln -s /usr/local/bin/ffmpeg /usr/bin/ffmpeg

@@ -90,7 +90,7 @@ async function main() {
         for (const dir of [fixture, extraction, home, cwd]) fs.mkdirSync(dir);
         const files = fs.readFileSync(path.join(root, 'packaging-files.txt'), 'utf8').trim().split('\n');
         const tracked = command('git', ['ls-files', '--', 'LICENSE', 'index.js', 'package.json', 'package-lock.json', 'src', 'locales',
-            'resources', 'tools/weatherstar-capture.cjs', 'web'], { cwd: root })
+            'resources', 'tools/hdhr-bridge.cjs', 'tools/hdhr-media-server.cjs', 'tools/weatherstar-capture.cjs', 'web'], { cwd: root })
             .trim().split('\n').filter(file => !file.endsWith('.test.js')).sort();
         assert.deepStrictEqual([...files].sort(), tracked, 'Review and update packaging-files.txt for changed tracked application files');
         for (const file of [...files, 'make_dist.sh', 'packaging-files.txt']) {
@@ -126,7 +126,8 @@ async function main() {
                 ? command('unzip', ['-Z1', file])
                 : command('tar', ['-tzf', file]);
             for (const required of ['index.js', 'node_modules/express/', 'web/public/bundle.js', 'resources/font.ttf',
-                'locales/server/en.json', 'tools/weatherstar-capture.cjs', 'LICENSE', 'NODE-LICENSE']) {
+                'locales/server/en.json', 'tools/hdhr-bridge.cjs', 'tools/hdhr-media-server.cjs',
+                'tools/weatherstar-capture.cjs', 'LICENSE', 'NODE-LICENSE']) {
                 assert(listing.includes(required), `${archive} missing ${required}`);
             }
             for (const forbidden of ['secret.json', '.dizquetv', '.env', 'production/']) {

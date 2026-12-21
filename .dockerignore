@@ -6,6 +6,11 @@
 !src/dao/
 !src/services/
 !src/svg/
+!tools/
+tools/**
+!tools/hdhr-bridge.cjs
+!tools/hdhr-media-server.cjs
+!tools/weatherstar-capture.cjs
 !web/
 !web/public/
 !web/public/locales/

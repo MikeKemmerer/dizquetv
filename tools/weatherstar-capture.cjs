@@ -18,6 +18,10 @@ if (path.basename(__filename) === 'ffmpeg-silent.cjs') {
             throw new Error('Unsupported ws4channels audio input');
         }
         args.splice(start, options.length + 1, '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
+        // Chromium supplies RGB PNGs; libx264 otherwise picks High 4:4:4, which many phones cannot decode.
+        const codec = args.findIndex((value, i) => value === 'libx264' && args[i - 1] === '-c:v');
+        if (codec < 0) throw new Error('Unsupported ws4channels video encoder');
+        args.splice(codec + 1, 0, '-pix_fmt', 'yuv420p', '-profile:v', 'baseline');
     }
     const encoder = spawn('ffmpeg', args, { stdio: 'inherit' });
     encoder.on('error', () => { process.exitCode = 1; });

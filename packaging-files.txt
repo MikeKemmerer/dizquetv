@@ -12,6 +12,8 @@ resources/font.ttf
 resources/SourceSans3-OFL.md
 resources/SourceSans3-Regular.otf
 resources/SourceSans3-Semibold.otf
+tools/hdhr-bridge.cjs
+tools/hdhr-media-server.cjs
 tools/weatherstar-capture.cjs
 resources/fontawesome-free-5.15.4-web.zip
 resources/generic-error-screen.png
