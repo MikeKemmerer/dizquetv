@@ -11,6 +11,47 @@ Configure your channels, programs, commercials and settings using the dizqueTV w
 
 Access your channels by adding the spoofed dizqueTV HDHomerun tuner to Plex, Jellyfin or emby or utilize the M3U Url with any 3rd party IPTV player app.
 
+**Experimental native LAN discovery:** `tools/hdhr-bridge.cjs` is an optional,
+standalone virtual tuner, not part of normal startup. In the official
+HDHomeRun Windows app, the virtual tuner and channels appear in Settings,
+but the device reports **no guide access**. Both the grid guide and Live TV
+search skipped the virtual channels in Windows app 1.1.511.0. The
+[Windows app](https://apps.microsoft.com/detail/9nblggh58vwk) lists HDHomeRun
+hardware as a requirement. SiliconDust's [XMLTV API](https://info.hdhomerun.com/info/dvr:xmltv)
+exports guide data to other apps; it does not import a dizqueTV schedule.
+
+Run `node tools/hdhr-bridge.cjs <private-IPv4> <local-dizqueTV-port> [HTTP-port]`
+with the project's runtime dependencies on the host where dizqueTV is
+reachable over loopback. Restart after changing the dizqueTV tuner count
+(1-32). Use only on a trusted IPv4 subnet without port forwarding: the
+visible channel list, tuner status and streams do not require authentication.
+Run one bridge per LAN (fixed virtual ID `1FFD0007`). Stop with Ctrl+C.
+
+- TCP 80 (overridable): device pages, JSON/XML/M3U lineups and UPnP media
+  browsing. SSDP uses UDP 1900 on the selected interface. The read-only
+  media server supports browsing, not event subscriptions or ATSC 3.0.
+- TCP 5004: `/auto/v<number>` claims a free slot, `/tuner0/v<number>` selects
+  a specific slot. Closing playback or reaching `?duration=<seconds>` frees
+  it. The server's existing encoder and source limits still apply.
+- UDP 65001: tuner discovery. TCP 65001: system and tuner status plus
+  virtual US cable channel selection. In **HDHomeRun Config GUI**, reopen
+  the utility if it cached a blank channel map. Select `1FFD0007`, choose
+  a tuner, enter a visible dizqueTV channel number under `us-cable`, press
+  Enter, then click **View** to open VLC. The arrows scan for the next
+  mapped program. The cable number field starts at 2, so use 101 for
+  channel 1 if there is no real channel 101. The lineup, virtual channel
+  numbers and `/auto/v1` are unchanged. Cable lock means a program is
+  mapped, not that RF was detected. Signal meters stay at zero.
+- Config GUI can request UDP or RTP delivery to its own IPv4 address on
+  ports 1024-65535. No third-party or multicast destinations are accepted.
+  Closing VLC normally clears the target; an unmonitored target expires
+  after 60 seconds without control queries. Selection alone does not start
+  a stream. Changing the selected channel over TCP keeps the same RTP
+  destination and sequence while the next stream starts. Config GUI
+  can also explicitly close VLC when editing a channel; in that case
+  press **View** again. Scan Channels refreshes the lineup without editing
+  dizqueTV.
+
 EPG (Guide Information) data is stored to `.dizquetv/xmltv.xml`
 
 ## Features

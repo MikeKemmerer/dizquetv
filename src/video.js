@@ -861,6 +861,7 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
             res.status(404).send("Channel not found.");
             return;
         }
+        if (path === 'm3u8' && channel._generatedChannel) path = 'video';
         res.type('video/x-mpegurl');
         res.status(200).send(`#EXTM3U\n${req.protocol}://${req.get('host')}/${path}?channel=${channelNum}\n\n`);
     }

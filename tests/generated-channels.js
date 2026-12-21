@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn, spawnSync, execFileSync } = require('node:child_process');
 const { Readable } = require('node:stream');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -237,7 +237,7 @@ async function run() {
         if (req.params.file.endsWith('.m3u8')) res.type('application/vnd.apple.mpegurl');
         return res.send(file);
     });
-    const channels = { getChannel: async number => configs[number] ?
+    const channels = { getChannel: async number => Number(number) === 11 ? { number, name: 'Ordinary channel' } : configs[number] ?
         { number, _revision: 'fixture', name: `Channel ${number}`, _generatedChannel: configs[number] } : null };
     app.use(router(channels, {}, { 'ffmpeg-settings': { find: () => [{ enableFFMPEGTranscoding: true }] } },
         {}, {}, {}, null, generated));
@@ -246,12 +246,12 @@ async function run() {
     app.use('/api/browser-tv', browser.router);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const url = `http://127.0.0.1:${server.address().port}`;
-    const watch = (number, route = '/video', rotation = false) => new Promise((resolve, reject) => {
+    const watch = (number, route = '/video', frameFilter) => new Promise((resolve, reject) => {
         const input = route === '/api/browser-tv' ? `${url}${route}/${number}` : `${url}${route}?channel=${number}`;
         const decoder = spawn(binary, ['-hide_banner', '-loglevel', 'error', '-i', input,
-            '-map', '0:v', '-map', '0:a', '-t', rotation ? '10' : '3',
-            ...(rotation ? ['-vf', 'crop=128:42:56:152,fps=2', '-threads:v', '1', '-f', 'framemd5'] : ['-f', 'null']), '-'],
-        { stdio: ['ignore', rotation ? 'pipe' : 'ignore', 'pipe'], signal: AbortSignal.timeout(25000) });
+            '-map', '0:v', '-map', '0:a', '-t', frameFilter ? '10' : '3',
+            ...(frameFilter ? ['-vf', frameFilter, '-threads:v', '1', '-f', 'framemd5'] : ['-f', 'null']), '-'],
+        { stdio: ['ignore', frameFilter ? 'pipe' : 'ignore', 'pipe'], signal: AbortSignal.timeout(25000) });
         let error = '';
         let output = '';
         decoder.stdout?.on('data', chunk => { output += chunk; });
@@ -274,8 +274,15 @@ async function run() {
     try {
         assert.equal((await fetch(`${url}/radio?channel=1`)).status, 503);
         assert.equal((await fetch(`${url}/m3u8?channel=1`)).status, 409);
+        for (const playlist of ['/media-player/5.m3u', '/media-player/5.m3u?fast=1', '/media-player/fast/5.m3u']) {
+            const response = await fetch(url + playlist);
+            assert.equal(response.status, 200);
+            assert.equal((await response.text()).trim(), `#EXTM3U\n${url}/video?channel=5`);
+        }
+        const fastPlaylist = await fetch(`${url}/media-player/fast/11.m3u`);
+        assert.equal((await fastPlaylist.text()).trim(), `#EXTM3U\n${url}/m3u8?channel=11`);
         const [frames, guideAudio, weatherAudio] = await Promise.all([
-            watch(1, '/video', true), listen(1, '/stream', '6'), listen(2, '/video', '6'),
+            watch(1, '/video', 'crop=128:42:56:152,fps=2'), listen(1, '/stream', '6'), listen(2, '/video', '6'),
                 watch(8), watch(9),
         ]);
             assert.equal(remuxes, 2, 'Two WeatherStar channels must be available alongside both local generated encoders');
@@ -306,7 +313,9 @@ async function run() {
         assert.equal((await fetch(`${url}/video?channel=6`)).status, 503);
         assert.equal((await fetch(`${url}/video?channel=7`)).status, 502);
         const before = remuxes;
-        await Promise.all([watch(5), watch(5, '/api/browser-tv')]);
+        const [weatherFrames] = await Promise.all([watch(5, '/video', 'fps=2'), watch(5, '/api/browser-tv')]);
+        const weatherHashes = weatherFrames.split('\n').filter(line => /^0,/.test(line)).map(line => line.split(',').at(-1).trim());
+        assert(weatherHashes.length >= 18 && new Set(weatherHashes).size > 1, 'External WeatherStar video did not keep moving');
         assert.equal(remuxes - before, 1, 'External and Browser TV viewers did not share the WeatherStar bridge');
         for (let i = 0; generated.active.size && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 20));
         const soundtrackBefore = remuxes;
@@ -651,11 +660,29 @@ function toneLevel(pcm, frequency = 400, samples = 48000) {
 async function createBridgeFiles(binary) {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dizquetv-weatherstar-test-'));
     try {
-        execFileSync(binary, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=blue:s=320x180:r=10',
-            '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '12',
-            '-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p', '-g', '20', '-c:a', 'aac',
-            '-f', 'hls', '-hls_time', '2', '-hls_list_size', '0', 'stream.m3u8'], { cwd: dir, timeout: 10000 });
-        return new Map(await Promise.all((await fs.readdir(dir)).map(async name => [name, await fs.readFile(path.join(dir, name))])));
+        const wrapper = path.join(dir, 'ffmpeg-silent.cjs');
+        await fs.copyFile(path.join(__dirname, '../tools/weatherstar-capture.cjs'), wrapper);
+        const args = ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i',
+            'testsrc=s=320x180:r=10', '-f', 'concat', '-safe', '0', '-stream_loop', '-1',
+            '-vcodec', 'png', '-i', path.join(dir, 'audio_list.txt'), '-t', '12',
+            '-c:v', 'libx264', '-threads', '1', '-g', '20', '-c:a', 'aac', 'capture.ts'];
+        const env = { ...process.env };
+        if (path.isAbsolute(binary)) {
+            const key = Object.keys(env).find(name => name.toUpperCase() === 'PATH') || 'PATH';
+            env[key] = `${path.dirname(binary)}${path.delimiter}${env[key] || ''}`;
+        }
+        execFileSync(process.execPath, [wrapper, ...args], { cwd: dir, env, timeout: 10000 });
+        const probe = spawnSync(binary, ['-hide_banner', '-i', 'capture.ts', '-map', '0:v:0',
+            '-frames:v', '1', '-f', 'null', '-'], { cwd: dir, timeout: 10000, encoding: 'utf8' });
+        assert.equal(probe.status, 0, probe.stderr);
+        assert.match(probe.stderr, /Video: h264 \((?:Constrained )?Baseline\).*yuv420p/);
+        // Keep a distinct upstream tone so the soundtrack test detects accidental audio passthrough.
+        execFileSync(binary, ['-hide_banner', '-loglevel', 'error', '-i', 'capture.ts',
+            '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-map', '0:v:0', '-map', '1:a:0',
+            '-c:v', 'copy', '-c:a', 'aac', '-t', '12', '-f', 'hls', '-hls_time', '2',
+            '-hls_list_size', '0', 'stream.m3u8'], { cwd: dir, timeout: 10000 });
+        const files = (await fs.readdir(dir)).filter(name => /^stream(?:\d+\.ts|\.m3u8)$/.test(name));
+        return new Map(await Promise.all(files.map(async name => [name, await fs.readFile(path.join(dir, name))])));
     } finally { await fs.rm(dir, { recursive: true, force: true }); }
 }
 
