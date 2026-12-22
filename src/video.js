@@ -32,7 +32,7 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
         if (!generatedChannels || audioOnly || ffmpegSettings.enableFFMPEGTranscoding !== true) {
             return res.status(503).send('This generated channel requires transcoded video.');
         }
-        return generatedChannels.serve(channel, res);
+        return generatedChannels.serve(channel, res, ffmpegSettings);
     }
 
     async function mayReachHardBreaks(channel) {
@@ -169,7 +169,9 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
         })
 
         let channelNum = parseInt(req.query.channel, 10)
-        let ff = await ffmpeg.spawnConcat(`http://localhost:${process.env.PORT}/playlist?channel=${channelNum}&audioOnly=${audioOnly}&stepNumber=${step}`);
+        // Plex DVR appends ?transcode= to the lineup URL, even when it already has a query.
+        const tuner = !audioOnly && (typeof req.query.transcode === 'string' || /^\d+\?transcode=/.test(req.query.channel));
+        let ff = await ffmpeg.spawnConcat(`http://localhost:${process.env.PORT}/playlist?channel=${channelNum}&audioOnly=${audioOnly}&stepNumber=${step}${tuner ? '&tuner=1' : ''}`);
         ff.pipe(res,  { end: false}  );
     };
     router.get('/video', async(req, res) => {
@@ -563,7 +565,7 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
 
         let playerContext = {
             lineupItem : lineupItem,
-            ffmpegSettings : ffmpegSettings,
+            ffmpegSettings : { ...ffmpegSettings, tunerStart: isFirst && req.query.tuner === '1' && isLocal(req) },
             channel: combinedChannel,
             db: db,
             m3u8: m3u8,
@@ -589,7 +591,8 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
         const stopDuringStartup = () => stop();
         const legacyViewers = redirectChannels.filter(context => !breakViewers.has(context.number));
         if (legacyViewers.length) shieldActiveChannels(legacyViewers, t0, constants.START_CHANNEL_GRACE_PERIOD);
-        if (breakViewers.size) res.once('close', stopDuringStartup);
+        res.once('close', stopDuringStartup);
+        if (res.destroyed) return stop();
 
         let t1;
 
@@ -609,7 +612,7 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
             stop();
             return;
         } finally {
-            if (breakViewers.size) res.removeListener('close', stopDuringStartup);
+            res.removeListener('close', stopDuringStartup);
         }
 
         if (! isLoading) {
@@ -812,16 +815,14 @@ function video( channelService, fillerDB, db, programmingService, activeChannelS
             if (exactSessions.size > MAX_EXACT_SESSIONS) exactSessions.delete(exactSessions.keys().next().value);
         }
 
-        if (
-               useInterludes
-            && (stepNumber == 0)
-        ) {
-            //loading screen
+        // A separate loading clip resets timestamps before Plex can finish its first DVR segment.
+        const tunerStart = useInterludes && req.query.tuner === '1';
+        if (useInterludes && stepNumber === 0 && !tunerStart) {
             data += `file 'http://localhost:${process.env.PORT}/stream?channel=${channelNum}&first=0&session=${sessionId}&audioOnly=${audioOnly}'\noption seekable 0\n`;
         }
         let remaining = maxStreamsToPlayInARow;
         if (stepNumber == 0) {
-            data += `file 'http://localhost:${process.env.PORT}/stream?channel=${channelNum}&first=1&session=${sessionId}&audioOnly=${audioOnly}'\noption seekable 0\n`
+            data += `file 'http://localhost:${process.env.PORT}/stream?channel=${channelNum}&first=1&session=${sessionId}&audioOnly=${audioOnly}${tunerStart ? '&tuner=1' : ''}'\noption seekable 0\n`
 
             if (useInterludes) {
                 data += `file 'http://localhost:${process.env.PORT}/stream?channel=${channelNum}&between=1&session=${sessionId}&audioOnly=${audioOnly}'\noption seekable 0\n`;

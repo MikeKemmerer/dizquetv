@@ -239,13 +239,30 @@ async function run() {
     });
     const channels = { getChannel: async number => Number(number) === 11 ? { number, name: 'Ordinary channel' } : configs[number] ?
         { number, _revision: 'fixture', name: `Channel ${number}`, _generatedChannel: configs[number] } : null };
-    app.use(router(channels, {}, { 'ffmpeg-settings': { find: () => [{ enableFFMPEGTranscoding: true }] } },
+    const settings = { enableFFMPEGTranscoding: true, normalizeAudioCodec: true, audioEncoder: 'ac3' };
+    app.use(router(channels, {}, { 'ffmpeg-settings': { find: () => [settings] } },
         {}, {}, {}, null, generated));
     const server = http.createServer(app);
     const browser = browserTv({ getChannel: channels.getChannel, binary: () => binary, port: () => server.address().port });
     app.use('/api/browser-tv', browser.router);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const url = `http://127.0.0.1:${server.address().port}`;
+    const checkAudio = async (number, codec) => {
+        const response = await fetch(`${url}/video?channel=${number}?transcode=internet540`, { signal: AbortSignal.timeout(15000) });
+        assert.equal(response.status, 200);
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of response.body) {
+            chunks.push(chunk);
+            size += chunk.length;
+            if (size >= 96000) break;
+        }
+        const decoded = spawnSync(binary, ['-hide_banner', '-f', 'mpegts', '-i', 'pipe:0', '-map', '0:a:0',
+            '-frames:a', '1', '-f', 'null', '-'], { input: Buffer.concat(chunks), encoding: 'utf8', timeout: 10000 });
+        assert.equal(decoded.status, 0, decoded.stderr);
+        assert.match(decoded.stderr, new RegExp(`Audio: ${codec}[^\\n]*48000 Hz, stereo`));
+        for (let i = 0; generated.active.size && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    };
     const watch = (number, route = '/video', frameFilter) => new Promise((resolve, reject) => {
         const input = route === '/api/browser-tv' ? `${url}${route}/${number}` : `${url}${route}?channel=${number}`;
         const decoder = spawn(binary, ['-hide_banner', '-loglevel', 'error', '-i', input,
@@ -344,6 +361,9 @@ async function run() {
             releaseSlowTrack();
             probe.abort();
         }
+        for (const number of [1, 4, 5, 8]) await checkAudio(number, 'ac3');
+        settings.normalizeAudioCodec = false;
+        await checkAudio(1, 'aac');
     } finally {
         const deadline = setTimeout(() => {
             console.error('Generated channel shutdown did not drain');

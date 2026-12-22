@@ -77,7 +77,7 @@ class GeneratedChannels {
         this.closed = false;
     }
 
-    async serve(channel, res) {
+    async serve(channel, res, settings = {}) {
         let job = this.active.get(channel.number);
         const definition = channel._generatedChannel;
         if (job && job.revision !== channel._revision) {
@@ -90,7 +90,11 @@ class GeneratedChannels {
         if (!job) {
             const bridge = definition.type === 'weatherstar' ? this.weatherstar(channel.number, definition.zip) : null;
             if (definition.type === 'weatherstar' && !bridge) return res.status(503).send('WeatherStar bridge is not configured.');
-            job = { number: channel.number, revision: channel._revision, definition, name: channel.name,
+            // Plex DVR may fail to detect the sample rate of ADTS AAC when copying an MPEG-TS stream.
+            const ac3 = settings.normalizeAudioCodec === true && ['ac3', 'ac3_fixed'].includes(settings.audioEncoder);
+            const audioArgs = ac3 ? ['-c:a', settings.audioEncoder, '-ar', '48000', '-ac', '2', '-b:a', '192k'] :
+                ['-c:a', 'aac', '-b:a', '128k'];
+            job = { number: channel.number, revision: channel._revision, definition, name: channel.name, audioArgs, ac3,
                 viewers: new Set(), abort: new AbortController(), bridge };
             this.active.set(job.number, job);
             job.done = this.run(job).catch(() => this.stop(job)).finally(async () => {
@@ -398,9 +402,9 @@ class GeneratedChannels {
         ];
         const encoder = job.encoder = this.launch(this.binary(), [
             '-hide_banner', '-loglevel', 'error', '-nostdin', '-re',
-            ...(guide ? ['-f', 'image2', '-pattern_type', 'none', '-loop', '1', '-framerate', '2', '-i', 'guide.png'] :
+            ...(guide ? ['-probesize', '32', '-analyzeduration', '1', '-f', 'image2', '-pattern_type', 'none', '-loop', '1', '-framerate', '2', '-i', 'guide.png'] :
                 ['-f', 'lavfi', '-i', `color=${black ? 'black' : visualizer || artwork ? BACKGROUND : '0x101c27'}:s=1280x720:r=30`]),
-            ...(music ? [...(artwork || visualizer ? ['-probesize', '32', '-analyzeduration', '1'] : []),
+            ...(music ? ['-probesize', '32', '-analyzeduration', '1',
                 '-f', 's16le', '-ar', '48000', '-ac', '2', '-i', 'pipe:0'] :
                 ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo']),
             // Read the mutable plate close to its presentation time, rather than filling an input queue.
@@ -410,7 +414,7 @@ class GeneratedChannels {
                 '-map', artwork ? '1:a' : '[listen]'] : ['-map', '0:v', '-map', '1:a',
                 ...(black ? [] : ['-vf', guide ? 'fps=30' : filters.join(',')]), ...(music && !black ? ['-af', 'volume=0.35'] : [])]),
             '-filter_threads', '1', '-filter_complex_threads', '1', '-threads', '2', '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency',
-            '-pix_fmt', 'yuv420p', '-g', '60', '-c:a', 'aac', '-b:a', '128k',
+            '-pix_fmt', 'yuv420p', '-g', '60', ...job.audioArgs,
             '-mpegts_flags', '+resend_headers', '-muxdelay', '0', '-f', 'mpegts', 'pipe:1',
         ], { cwd: job.dir, windowsHide: true, stdio: [music ? 'pipe' : 'ignore', 'pipe', 'ignore'] });
         encoder.stdin?.on('error', () => this.stop(job));
@@ -446,10 +450,12 @@ class GeneratedChannels {
         const encoder = job.encoder = this.launch(this.binary(), [
             '-hide_banner', '-loglevel', 'error', '-nostdin', '-re',
             '-protocol_whitelist', 'http,https,tcp,tls', '-rw_timeout', '60000000',
+            '-analyzeduration', '1000000', '-probesize', '1000000',
             '-f', 'hls', '-i', job.bridge,
-            ...(music ? ['-f', 's16le', '-ar', '48000', '-ac', '2', '-i', 'pipe:0',
-                '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-af', 'volume=0.35']
-                : ['-map', '0:v:0', '-map', '0:a:0', '-c', 'copy']),
+            ...(music ? ['-probesize', '32', '-analyzeduration', '1', '-f', 's16le', '-ar', '48000', '-ac', '2', '-i', 'pipe:0'] : []),
+            '-map', '0:v:0', '-map', music ? '1:a:0' : '0:a:0', '-c:v', 'copy',
+            ...(music || job.ac3 ? job.audioArgs : ['-c:a', 'copy']),
+            ...(music ? ['-af', 'volume=0.35'] : []),
             '-mpegts_flags', '+resend_headers', '-muxdelay', '0', '-f', 'mpegts', 'pipe:1',
         ], { windowsHide: true, stdio: [music ? 'pipe' : 'ignore', 'pipe', 'ignore'] });
         const fail = () => {

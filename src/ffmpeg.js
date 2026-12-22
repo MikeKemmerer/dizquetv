@@ -116,6 +116,10 @@ class FFMPEG extends events.EventEmitter {
              `-threads`, isConcatPlaylist? 1 : this.opts.threads,
                           `-fflags`, `+genpts+discardcorrupt+igndts`];
         let stillImage = false;
+        const tunerProgram = this.opts.tunerStart && type === 'program' && !this.audioOnly &&
+            !isConcatPlaylist && !streamStats.exactBounds && this.opts.enableFFMPEGTranscoding;
+        const bundledTuner = tunerProgram && process.env.DIZQUETV_CONTAINER === '1' &&
+            ['/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg', 'ffmpeg'].includes(this.ffmpegPath);
         
         if (
             (limitRead === true)
@@ -127,6 +131,10 @@ class FFMPEG extends events.EventEmitter {
             )
         )  {
             ffmpegArgs.push(`-re`);
+            // Fill loudnorm's lookahead without making the viewer wait for it in real time.
+            if (bundledTuner && this.opts.normalizeAudio && !this.opts.disableAudioPadding) {
+                ffmpegArgs.push('-readrate_initial_burst', '3');
+            }
         }
         
 
@@ -152,6 +160,11 @@ class FFMPEG extends events.EventEmitter {
             let overlayFile = -1;
             if ( typeof(streamUrl.errorTitle) === 'undefined') {
                 if (managedClip) ffmpegArgs.push('-protocol_whitelist', 'file', '-f', 'mov');
+                // Retry interrupted range reads only for seekable Plex files, never live HLS inputs.
+                if (bundledTuner && /^https?:\/\/[^/]+\/library\/parts\//i.test(streamUrl)) {
+                    ffmpegArgs.push('-rw_timeout', '6000000', '-reconnect', '1', '-reconnect_on_network_error', '1',
+                        '-reconnect_max_retries', '2', '-reconnect_delay_max', '1');
+                }
                 ffmpegArgs.push(`-i`, streamUrl);
                 videoFile = inputFiles++;
                 audioFile = videoFile;
@@ -461,7 +474,9 @@ class FFMPEG extends events.EventEmitter {
             // If no filters have been applied, then the stream will still be
             // [video] , in that case, we do not actually add the video stuff to
             // filter_complex and this allows us to avoid transcoding.
-            var transcodeVideo = streamStats.exactBounds ||
+            // A copied long-GOP seek can start several seconds before audio, or with no usable keyframe.
+            const tunerVideo = tunerProgram && this.opts.normalizeVideoCodec && this.opts.videoEncoder === 'libx264';
+            var transcodeVideo = tunerVideo || streamStats.exactBounds ||
                 (this.opts.normalizeVideoCodec && isDifferentVideoCodec(streamStats.videoCodec, this.opts.videoEncoder));
             var transcodeAudio = streamStats.exactBounds || this.audioChannelsSampleRate ||
                 (this.opts.normalizeAudioCodec && isDifferentAudioCodec(streamStats.audioCodec, this.opts.audioEncoder));
@@ -505,6 +520,9 @@ class FFMPEG extends events.EventEmitter {
                 // do not use -tune stillimage for nv
                 if (stillImage && ! this.opts.videoEncoder.toLowerCase().includes("nv") ) {
                     ffmpegArgs.push('-tune', 'stillimage');
+                }
+                if (tunerVideo && !stillImage) {
+                    ffmpegArgs.push('-preset', 'veryfast', '-tune', 'zerolatency', '-force_key_frames', 'expr:gte(t,n_forced*2)');
                 }
             }
             ffmpegArgs.push(
