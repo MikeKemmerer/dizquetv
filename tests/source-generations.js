@@ -398,6 +398,7 @@ async function run(folder) {
 
 async function streamRouteTests(channels, programming, clock, snapshot) {
     const players = [], module = { exports: {} };
+    let disconnectDuringStartup = false;
     const { HardBreakSchedule } = require('../src/services/hard-break-schedule');
     const TVGuideService = require('../src/services/tv-guide-service');
     const ActiveChannelService = require('../src/services/active-channel-service');
@@ -416,7 +417,10 @@ async function streamRouteTests(channels, programming, clock, snapshot) {
         require(name) {
             if (name === './program-player') return class {
                 constructor(context) { this.context = context; this.stream = new EventEmitter(); players.push(this); }
-                async play() { return this.stream; }
+                async play(response) {
+                    if (disconnectDuringStartup) response.emit('close');
+                    return this.stream;
+                }
                 cleanUp() { this.stopped = true; }
             };
             if (name === './throttler') return () => false;
@@ -447,6 +451,10 @@ async function streamRouteTests(channels, programming, clock, snapshot) {
         await route({ query: { channel: String(number), session: '1', ...extra } }, response);
         return { response, player: players.at(-1) };
     };
+    disconnectDuringStartup = true;
+    const aborted = await open(30);
+    assert(aborted.player.stopped, 'Closing a normal channel while Plex starts must release the player');
+    disconnectDuringStartup = false;
     const a = await open(30), b = await open(31);
     assert.notEqual(a.player.context.lineupItem._sourceRef.generation, b.player.context.lineupItem._sourceRef.generation);
     channels.emit('channel-update', { channelNumber: 30, ignoreOnDemand: true, preservePlayback: true });
@@ -498,15 +506,18 @@ async function streamRouteTests(channels, programming, clock, snapshot) {
         { wallClock: [], elapsedContent: { interval: 5000, duration: 2500 } },
         { at: clock, index: 0, offset: 9000, running: true, ffmpegEnabled: true });
     const playlist = router.stack.find(layer => layer.route?.path === '/playlist').route.stack[0].handle;
-    const checkPlaylist = async (number, expectsInterludes) => {
+    const checkPlaylist = async (number, expectsInterludes, tuner = false) => {
         let body;
-        await playlist({ query: { channel: String(number) } }, { type() {}, send(value) { body = value; } });
+        await playlist({ query: { channel: String(number), tuner: tuner ? '1' : undefined } }, { type() {}, send(value) { body = value; } });
         assert.match(body, /first=1/);
-        assert.equal(body.includes('first=0'), expectsInterludes);
+        assert.equal(body.includes('first=0'), expectsInterludes && !tuner);
+        assert.equal(body.match(/&tuner=1/g)?.length || 0, tuner && expectsInterludes ? 1 : 0);
         assert.equal(body.includes('between=1'), expectsInterludes);
     };
     await checkPlaylist(60, true);
+    await checkPlaylist(60, true, true);
     await checkPlaylist(61, false);
+    await checkPlaylist(61, false, true);
     const guide = new TVGuideService(null, null, null, null, null, { hardBreaks: true });
     guide.currentUpdate = clock;
     guide.currentLimit = clock + 11000;
@@ -736,7 +747,7 @@ async function playerTests() {
         setAudioOnly() {}
         async spawnStream() { return new PassThrough(); }
         async spawnError() { return new PassThrough(); }
-        kill() {}
+        kill() { this.killed = true; }
     }
     const module = { exports: {} };
     vm.runInNewContext(await fs.readFile(path.join(__dirname, '../src/plex-player.js'), 'utf8'), {
@@ -779,6 +790,7 @@ async function playerTests() {
         instances.at(-1).emit('end');
         assert.equal((await ended).successful, !broken, 'An error screen must not count as successfully aired media');
         player.cleanUp();
+        assert(instances.at(-1).killed, 'Disconnect must clean up the active decoder even after fallback');
     }
     servers[0]._sourceAccessId = 'revoked';
     const revoked = new module.exports(context());

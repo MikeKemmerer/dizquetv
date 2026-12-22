@@ -631,6 +631,12 @@ playlists accessible to that connection are shown. Switching back to saved
 programming restores the existing lineup. Use **Save channel source**
 to apply the choice without changing the saved lineup.
 
+For Plex Live TV, enable **Normalize Audio Codec** and use `ac3` as the
+audio encoder. Generated channels then use 48 kHz stereo AC-3 for their
+shared MPEG-TS output, including WeatherStar. This avoids a Plex recorder
+failure reading the sample rate of AAC in MPEG-TS. Browser TV still serves
+AAC. Other audio encoder selections keep the previous generated audio path.
+
 As generated channels play Plex music, the server caches complete song downloads
 in its data directory under `cache/generated-music`. The cache survives server
 restarts, holds up to 512 MiB or 512 tracks, and refreshes tracks older than

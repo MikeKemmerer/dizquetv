@@ -115,6 +115,7 @@ class PlexPlayer {
                 emitter.emit('close');
             });
             ffmpeg.on('error', async (err) => {
+                if (this.killed) return;
                 failed = true;
                 console.log("Replacing failed stream with error stream");
                 ff.unpipe(outStream);
@@ -122,7 +123,7 @@ class PlexPlayer {
                 ffmpeg.removeAllListeners('end');
                 ffmpeg.removeAllListeners('error');
                 ffmpeg.removeAllListeners('close');
-                ffmpeg = new FFMPEG(ffmpegSettings, channel);  // Set the transcoder options
+                this.ffmpeg = ffmpeg = new FFMPEG(ffmpegSettings, channel);
                 ffmpeg.setAudioOnly(this.context.audioOnly);
                 ffmpeg.on('close', () => {
                     emitter.emit('close');
@@ -135,6 +136,7 @@ class PlexPlayer {
                 });
 
                 ff = await ffmpeg.spawnError('oops', 'oops', Math.min(streamStats.duration, 60000) );
+                if (this.killed) return;
                 ff.pipe(outStream);
 
                 emitter.emit('error', err);

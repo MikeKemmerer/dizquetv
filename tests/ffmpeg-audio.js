@@ -77,6 +77,27 @@ async function unitTests() {
     const concat = await argumentsFor({}, {concat: true});
     assert.equal(value(concat, '-c'), 'copy');
     assert.doesNotMatch(graph(concat), /loudnorm|acompressor/, 'Do not normalize the concatenated stream twice');
+    const container = process.env.DIZQUETV_CONTAINER;
+    try {
+        process.env.DIZQUETV_CONTAINER = '1';
+        const start = await argumentsFor({tunerStart: true});
+        assert.equal(value(start, '-readrate_initial_burst'), '3');
+        assert(start.indexOf('-readrate_initial_burst') < start.indexOf('-i'));
+        assert(!program.includes('-readrate_initial_burst'));
+        assert(!(await argumentsFor({tunerStart: true, normalizeAudio: false})).includes('-readrate_initial_burst'));
+        assert(!(await argumentsFor({tunerStart: true, ffmpegPath: 'custom-encoder'})).includes('-readrate_initial_burst'));
+        const settings = {normalizeVideoCodec: true, videoEncoder: 'libx264'};
+        const media = {stats: {videoCodec: 'h264'}, start: 18.5, source: 'https://example.test/library/parts/3/file'};
+        assert.equal(value(await argumentsFor(settings, media), '-c:v'), 'copy');
+        const initial = await argumentsFor({...settings, tunerStart: true}, media);
+        assert.equal(value(initial, '-c:v'), 'libx264');
+        assert.equal(value(initial, '-tune'), 'zerolatency');
+        assert.equal(value(initial, '-reconnect_max_retries'), '2');
+        assert(!start.includes('-reconnect'));
+    } finally {
+        if (container === undefined) delete process.env.DIZQUETV_CONTAINER;
+        else process.env.DIZQUETV_CONTAINER = container;
+    }
     const interval = { start: 1.125, duration: 0.875, stats: { exactBounds: true } };
     const bounded = await argumentsFor({ normalizeAudio: false }, interval);
     assert.equal(value(bounded, '-ss'), 1.125);
